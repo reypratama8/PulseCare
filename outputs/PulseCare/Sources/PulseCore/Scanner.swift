@@ -69,6 +69,13 @@ public actor Scanner {
                         let s = try FileSnapshot.capture(url)
                         guard RecoveryStore.contains(s.path, root: targetPath) else { skipped += 1; return }
                         if !seen.insert("\(s.device):\(s.inode)").inserted { skipped += 1; return }
+                        if kind == .appIntegrity, url.pathExtension == "app", s.directory {
+                            enumerator.skipDescendants()
+                            let result = AppCodeIntegrity.check(url)
+                            let status = result == errSecSuccess ? "Signature valid" : result == errSecCSUnsigned ? "No code signature" : "Signature check failed"
+                            add(s, status, "Static code-signature check across all architectures. A failed check can reflect unsigned or modified packaging; it is not evidence of malware. Status code: \(result). Reveal in Finder.", recoverable: false)
+                            return
+                        }
                         if [.applications, .applicationUsage].contains(kind), url.pathExtension == "app", s.directory {
                             enumerator.skipDescendants()
                             let info: [String: Any]
@@ -196,7 +203,7 @@ public actor Scanner {
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
                         case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
-                        case .applications, .appResources, .appLeftovers: break
+                        case .applications, .appResources, .appLeftovers, .appIntegrity: break
                         }
                     } catch is CancellationError { throw CancellationError() }
                     catch { skipped += 1; warn("\(url.path): \(error.localizedDescription)") }

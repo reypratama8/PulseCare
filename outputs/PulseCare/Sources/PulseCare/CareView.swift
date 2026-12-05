@@ -249,7 +249,7 @@ struct CareView: View {
             List {
                 ForEach(Array(findings.prefix(visibleCount))) { finding in
                     let sizeLabel = finding.snapshot.directory && finding.measuredBytes == nil
-                        ? ([ScanKind.applications, .appResources].contains(report.kind) ? "Bundle" : "Folder")
+                        ? ([ScanKind.applications, .appResources, .appIntegrity].contains(report.kind) ? "Bundle" : "Folder")
                         : displayBytes(finding.bytes)
                     HStack(alignment: .top, spacing: 12) {
                         Toggle("Select \(URL(fileURLWithPath: finding.path).lastPathComponent)", isOn: Binding(get: { model.selection.contains(finding.id) }, set: { if $0 { model.selection.insert(finding.id) } else { model.selection.remove(finding.id) } })).labelsHidden().disabled(!finding.recoverable || model.busy)

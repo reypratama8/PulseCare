@@ -22,6 +22,9 @@ import PulseCore
         XCTAssertEqual(model.root.path,"/Applications")
         model.choose(FeatureCatalog.all.first { $0.id == "applications.leftovers" }!)
         XCTAssertEqual(model.root.path,"/Applications")
+        model.navigate(.protection)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "protection.malware" }))
+        XCTAssertEqual(model.root.path, "/Applications")
     }
     func testCleanupFeatureScansOnlyItsDeclaredCategory() async throws {
         let (root,vault,preferences)=try fixture()

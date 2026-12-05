@@ -50,6 +50,7 @@ import PulseCore
         if f.module != .cloud { localCloud = [] }
         if f.scan == .systemCaches || f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
         else if f.scan == .languages || f.scan == .universalBinaries { root = URL(fileURLWithPath: "/Applications") }
+        else if f.scan == .appIntegrity { root = URL(fileURLWithPath: "/Applications") }
         else if f.module == .cleanup { root = home }
         if f.module == .applications {
             switch f.scan {

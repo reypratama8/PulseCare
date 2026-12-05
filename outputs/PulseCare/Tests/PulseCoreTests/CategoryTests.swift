@@ -3,6 +3,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 import Darwin
+import Security
 @testable import PulseCore
 
 final class CategoryTests: XCTestCase {
@@ -144,6 +145,26 @@ final class CategoryTests: XCTestCase {
         XCTAssertTrue(paths.contains(savedState.deletingLastPathComponent().resolvingSymlinksInPath().path))
         XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable && $0.reason.contains("Ownership and continued use are unverified") })
         XCTAssertEqual(try Data(contentsOf: orphan), Data("keep me".utf8))
+    }
+    func testLocalCodeSignatureReviewDetectsTamperedSealedResourcesAndStaysReadOnly() async throws {
+        let root = try fixture(), app = root.appendingPathComponent("Signed.app")
+        let executable = app.appendingPathComponent("Contents/MacOS/Dummy")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.example.signed", "CFBundleExecutable": "Dummy", "CFBundlePackageType": "APPL"], format: .xml, options: 0)
+        _ = try file(root, "Signed.app/Contents/Info.plist", bytes: info)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
+        let signer = Process(); signer.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        signer.arguments = ["--force", "--sign", "-", "--timestamp=none", app.path]
+        try signer.run(); signer.waitUntilExit(); XCTAssertEqual(signer.terminationStatus, 0)
+        XCTAssertEqual(AppCodeIntegrity.check(app), errSecSuccess)
+        let payload = try file(root, "Signed.app/Contents/Resources/payload", bytes: Data("changed after signing".utf8))
+        let report = try await Scanner().scan(.appIntegrity, root: root)
+        XCTAssertEqual(report.findings.count, 1)
+        XCTAssertEqual(report.findings[0].category, "Signature check failed")
+        XCTAssertFalse(report.findings[0].recoverable)
+        XCTAssertNotEqual(AppCodeIntegrity.check(app), errSecSuccess)
+        XCTAssertEqual(try Data(contentsOf: payload), Data("changed after signing".utf8))
     }
     func testSecurityNeverClaimsAMalwareFreeVerdict() async throws {
         let root = try fixture()
