@@ -15,6 +15,19 @@ public struct LocalMailMessage: Codable, Sendable, Identifiable {
 }
 
 public struct LocalMailReport: Codable, Sendable {
+    public func messages(for feature: String) -> [LocalMailMessage] {
+        messages.filter { message in
+            let label = message.mailbox.removingPercentEncoding ?? message.mailbox
+            let name = label.split(separator: "/").last?.lowercased() ?? ""
+            switch feature {
+            case "email.newsletters", "email.unsubscribe": return message.newsletterHint
+            case "email.drafts": return ["draft", "drafts"].contains(name)
+            case "email.spam": return ["junk", "spam", "junk e-mail"].contains(name)
+            case "email.archive": return ["archive", "all mail", "trash", "deleted items", "deleted messages", "bin"].contains(name)
+            default: return true
+            }
+        }
+    }
     public let messages: [LocalMailMessage]
     public let databaseCount: Int
     public let warnings: [String]

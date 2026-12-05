@@ -166,17 +166,7 @@ struct CareView: View {
     }
     private func localMail(_ report: LocalMailReport) -> some View {
         let feature = model.feature.id
-        let messages = report.messages.filter { message in
-            let label = message.mailbox.removingPercentEncoding ?? message.mailbox
-            let name = label.split(separator: "/").last?.lowercased() ?? ""
-            switch feature {
-            case "email.newsletters", "email.unsubscribe": return message.newsletterHint
-            case "email.drafts": return ["draft", "drafts"].contains(name)
-            case "email.spam": return ["junk", "spam", "junk e-mail"].contains(name)
-            case "email.archive": return ["archive", "all mail", "trash", "deleted items", "deleted messages", "bin"].contains(name)
-            default: return true
-            }
-        }
+        let messages = report.messages(for: feature)
         let grouped = feature == "email.senders"
         let sections = Dictionary(grouping: messages) { message in
             grouped ? (message.sender.isEmpty ? "Unknown sender" : message.sender.lowercased()) : ""

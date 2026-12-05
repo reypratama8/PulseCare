@@ -47,7 +47,7 @@ public actor Scanner {
             guard targetPath == root.path || RecoveryStore.contains(targetPath, root: root.path) else {
                 skipped += 1; warn("Excluded a target outside the selected root: \(target.path)"); continue
             }
-            guard let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .isRegularFileKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .fileAllocatedSizeKey, .contentAccessDateKey], options: kind == .space ? [] : [.skipsPackageDescendants], errorHandler: { url, error in
+            guard let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .isRegularFileKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .fileAllocatedSizeKey, .contentAccessDateKey], options: [.space, .languages, .universalBinaries, .legacyBinaries].contains(kind) ? [] : [.skipsPackageDescendants], errorHandler: { url, error in
                 skipped += 1; warn("\(url.path): \(error.localizedDescription)"); return true
             }) else { skipped += 1; warn("Cannot enumerate \(target.path)"); continue }
             while let url = autoreleasepool(invoking: { enumerator.nextObject() as? URL }) {
@@ -78,6 +78,11 @@ public actor Scanner {
                             add(s, "Audio plugin", "Plugin bundle inventory. Review in Finder or the owning audio application.", recoverable: false)
                             return
                         }
+                        if kind == .languages, s.directory, url.pathExtension == "lproj" {
+                            enumerator.skipDescendants()
+                            add(s, "Language resource", "Localized resource directory. Review in Finder.", recoverable: false)
+                            return
+                        }
                         if s.directory {
                             if values.isPackage == true && kind != .space { skipped += 1 }
                             if kind == .startup { enumerator.skipDescendants() }
@@ -87,6 +92,20 @@ public actor Scanner {
                         if cloudOnly || s.dataless { skipped += 1; return }
                         logical += s.bytes; allocated += s.allocated
                         switch kind {
+                        case .languages: break
+                        case .universalBinaries, .legacyBinaries:
+                            let handle = try Self.openVerified(s)
+                            defer { try? handle.close() }
+                            let data = try handle.read(upToCount: 4096) ?? Data()
+                            try Self.verify(handle, s)
+                            let architectures = BinaryArchitectures.read(data)
+                            let matches = kind == .universalBinaries
+                                ? architectures.count > 1
+                                : !architectures.isEmpty && architectures.allSatisfy { !$0.is64Bit }
+                            if matches {
+                                add(s, kind == .universalBinaries ? "Universal executable" : "32-bit executable",
+                                    architectures.map(\.name).joined(separator: ", ") + ". Review in Finder.", recoverable: false)
+                            }
                         case .duplicates: if s.bytes > 0 { files.append(s) }
                         case .similarImages:
                             if ["jpg", "jpeg", "png", "heic", "tiff", "webp"].contains(url.pathExtension.lowercased()), s.bytes <= 50 * 1024 * 1024 { files.append(s) }
@@ -245,6 +264,7 @@ public actor Scanner {
         switch kind {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
         case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox")])
+        case .languages, .universalBinaries, .legacyBinaries: return [(root, "Application resources")]
         case .systemLogs: return dirs([("Library/Logs", "System logs"), ("private/var/log", "System log files")])
         case .deletedUsers: return dirs([("Users/Deleted Users", "Deleted user archives")])
         case .slackDownloads: return [(root, "Slack export downloads")]

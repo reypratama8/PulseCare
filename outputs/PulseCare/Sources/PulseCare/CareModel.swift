@@ -47,6 +47,7 @@ import PulseCore
         cancel(); feature = f; report = nil; selection = []; message = ""
         localMail = nil; localCloud = []
         if f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
+        else if f.scan == .languages || f.scan == .universalBinaries { root = URL(fileURLWithPath: "/Applications") }
         else if f.module == .cleanup { root = home }
         if f.module == .applications {
             switch f.scan {
