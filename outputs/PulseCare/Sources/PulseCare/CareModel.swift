@@ -46,6 +46,8 @@ import PulseCore
         guard !busy || isScanning else { return }
         cancel(); feature = f; report = nil; selection = []; message = ""
         localMail = nil; localCloud = []
+        if f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
+        else if f.module == .cleanup { root = home }
         if f.module == .applications {
             switch f.scan {
             case .plugins?: root = home

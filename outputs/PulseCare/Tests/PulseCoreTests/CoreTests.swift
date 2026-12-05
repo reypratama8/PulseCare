@@ -14,6 +14,18 @@ final class CoreTests: XCTestCase {
         try Data(text.utf8).write(to: url)
         return url
     }
+    func testSystemInventoriesStayReadOnlyAndWithinSelectedRoot() async throws {
+        let root = try fixture()
+        _ = try file(root, "Library/Logs/system.log", "fixture")
+        _ = try file(root, "Users/Deleted Users/archive.dmg", "fixture")
+        for kind in [ScanKind.systemLogs, .deletedUsers] {
+            let report = try await Scanner().scan(kind, root: root)
+            XCTAssertEqual(report.findings.count, 1)
+            XCTAssertFalse(try XCTUnwrap(report.findings.first).recoverable)
+            XCTAssertEqual(try String(contentsOfFile: report.findings[0].path), "fixture")
+        }
+    }
+
     func testPreferencesReportsMalformedPlistsForReview() async throws {
         let root = try fixture()
         let valid = try file(root, "Library/Preferences/valid.plist", "")

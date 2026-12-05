@@ -138,7 +138,7 @@ public actor Scanner {
                             add(s, missing ? "Broken startup entry" : "Startup entry", "\(label) • \(program ?? "Executable not declared"). \(missing ? "Declared executable is missing." : "Manage enable/disable through System Settings.")", recoverable: false)
                         case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
                         case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
-                        case .aiModels, .mailAttachments, .backups, .trash, .plugins:
+                        case .systemLogs, .deletedUsers, .aiModels, .mailAttachments, .backups, .trash, .plugins:
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
                         case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
@@ -245,6 +245,8 @@ public actor Scanner {
         switch kind {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
         case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox")])
+        case .systemLogs: return dirs([("Library/Logs", "System logs"), ("private/var/log", "System log files")])
+        case .deletedUsers: return dirs([("Users/Deleted Users", "Deleted user archives")])
         case .slackDownloads: return [(root, "Slack export downloads")]
         case .preferences: return dirs([("Library/Preferences", "User preferences")])
         case .startup: return dirs([("Library/LaunchAgents", "User launch agents")])
