@@ -70,16 +70,23 @@ public actor Scanner {
                         if !seen.insert("\(s.device):\(s.inode)").inserted { skipped += 1; return }
                         if [.applications, .applicationUsage].contains(kind), url.pathExtension == "app", s.directory {
                             enumerator.skipDescendants()
-                            let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any] ?? [:]
-                            let id = info["CFBundleIdentifier"] as? String ?? "Unknown bundle ID"
-                            let version = info["CFBundleShortVersionString"] as? String ?? "Unknown version"
+                            let info: [String: Any]
+                            do {
+                                info = try Self.readPlist(url.appendingPathComponent("Contents/Info.plist"))
+                            } catch {
+                                skipped += 1
+                                if warnings.count < 20 { warnings.append("Skipped app with unreadable or malformed Info.plist: \(url.lastPathComponent)") }
+                                return
+                            }
+                            let id = (info["CFBundleIdentifier"] as? String).flatMap { $0.count <= 255 ? $0 : nil } ?? "Unknown bundle ID"
+                            let version = (info["CFBundleShortVersionString"] as? String).flatMap { $0.count <= 128 ? $0 : nil } ?? "Unknown version"
                             if kind == .applicationUsage {
                                 let metadata = MDItemCreate(kCFAllocatorDefault, url.path as CFString)
                                 let lastUse = metadata.flatMap { MDItemCopyAttribute($0, kMDItemLastUsedDate) as? Date }
                                 let category = lastUse.map { Date().timeIntervalSince($0) > 180 * 86400 ? "Last observed use over 180 days ago" : "Recently used" } ?? "Usage metadata unavailable"
                                 add(s, category, "\(id) • \(version). Last observed use: \(lastUse?.formatted() ?? "Unknown"). Spotlight metadata can be incomplete.", recoverable: false)
                             } else {
-                                add(s, "Application", "\(id) • \(version). Bundle size is directory metadata, not recursive storage. Related files require a separate explicit folder scan.", recoverable: !id.hasPrefix("com.apple."))
+                                add(s, "Application", "\(id) • \(version). Bundle size is directory metadata, not recursive storage. Related files require a separate explicit folder scan.", recoverable: id != "Unknown bundle ID" && !id.hasPrefix("com.apple."))
                             }
                             return
                         }

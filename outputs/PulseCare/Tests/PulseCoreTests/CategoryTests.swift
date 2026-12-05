@@ -103,6 +103,29 @@ final class CategoryTests: XCTestCase {
         XCTAssertFalse(report.findings.first { $0.path.hasSuffix("Apple.app") }!.recoverable)
         XCTAssertTrue(report.findings.first { $0.path.hasSuffix("Other.app") }!.recoverable)
     }
+    func testApplicationInventorySkipsMalformedAndOversizedMetadataWithoutSelection() async throws {
+        let root = try fixture()
+        _ = try file(root, "Malformed.app/Contents/Info.plist", bytes: Data("not a plist".utf8))
+        _ = try file(root, "Oversized.app/Contents/Info.plist", bytes: Data(repeating: 0x20, count: 1_048_577))
+        let valid = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.example.valid", "CFBundleShortVersionString": "1.2"], format: .xml, options: 0)
+        _ = try file(root, "Valid.app/Contents/Info.plist", bytes: valid)
+        let report = try await Scanner().scan(.applications, root: root)
+        XCTAssertEqual(report.findings.count, 1)
+        XCTAssertTrue(report.findings[0].path.hasSuffix("Valid.app"))
+        XCTAssertTrue(report.findings[0].recoverable)
+        XCTAssertEqual(report.skipped, 2)
+        XCTAssertTrue(report.warnings.contains { $0.contains("unreadable or malformed Info.plist") })
+    }
+    func testApplicationInventoryReportsPartialAtResultLimit() async throws {
+        let root = try fixture()
+        for index in 0..<3 {
+            let data = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.example.app\(index)"], format: .xml, options: 0)
+            _ = try file(root, "App\(index).app/Contents/Info.plist", bytes: data)
+        }
+        let report = try await Scanner().scan(.applications, root: root, limits: ScanLimits(maxFiles: 100, maxResults: 2, maxSeconds: 10))
+        XCTAssertEqual(report.findings.count, 2)
+        XCTAssertTrue(report.partial)
+    }
     func testSecurityNeverClaimsAMalwareFreeVerdict() async throws {
         let root = try fixture()
         let report = try await Scanner().scan(.security,root:root)
