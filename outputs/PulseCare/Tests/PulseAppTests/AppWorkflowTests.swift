@@ -28,6 +28,9 @@ import PulseCore
         model.navigate(.cleanup)
         model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.externaltrash" }))
         XCTAssertEqual(model.root.path, "/Volumes")
+        model.navigate(.performance)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "performance.periodic" }))
+        XCTAssertEqual(model.root.path, "/")
     }
     func testCleanupFeatureScansOnlyItsDeclaredCategory() async throws {
         let (root,vault,preferences)=try fixture()

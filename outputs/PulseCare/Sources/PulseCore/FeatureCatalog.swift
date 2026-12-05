@@ -80,7 +80,7 @@ public enum FeatureCatalog {
         Feature(id: "performance.spotlight", module: .performance, title: "Rebuild Spotlight index", status: .implemented, scan: nil, detail: "Explicit administrator-authorized system command."),
         Feature(id: "performance.verify", module: .performance, title: "Verify startup disk", status: .implemented, scan: nil, detail: "Read-only diskutil verifyVolume /."),
         Feature(id: "performance.snapshots", module: .performance, title: "Local Time Machine snapshot review", status: .implemented, scan: nil, detail: "List startup-volume local Time Machine snapshot names on demand. Manage their lifecycle with Time Machine."),
-        Feature(id: "performance.periodic", module: .performance, title: "Periodic scripts", status: .systemManaged, scan: nil, detail: "Modern macOS schedules system maintenance."),
+        Feature(id: "performance.periodic", module: .performance, title: "Scheduled launchd job review", status: .partial, scan: .periodicJobs, detail: "Inspect readable system, shared and user launchd plists that declare StartInterval or StartCalendarInterval. Apple periodic internals and runtime state are not included."),
         Feature(id: "performance.mail", module: .performance, title: "Mail indexing", status: .systemManaged, scan: nil, detail: "Use Mail mailbox rebuild."),
         Feature(id: "performance.ram", module: .performance, title: "Memory usage overview", status: .implemented, scan: nil, detail: "Report actual VM statistics and compressed memory estimates; no forced RAM purge."),
         Feature(id: "performance.purgeable", module: .performance, title: "Purgeable storage", status: .systemManaged, scan: nil, detail: "macOS manages purgeable space."),

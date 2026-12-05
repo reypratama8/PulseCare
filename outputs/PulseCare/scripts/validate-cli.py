@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile,subprocess,json,hashlib
+import plistlib
 p=Path(__file__).resolve().parents[1];binary=(p/'dist/pulsectl').resolve();checks=[]
 def run(args,status=0):
  r=subprocess.run([str(binary),*args],capture_output=True,text=True,timeout=20)
@@ -18,5 +19,8 @@ with tempfile.TemporaryDirectory(prefix='pulsecare-cli-validation-') as t:
  report=json.loads(run(['scan','downloads','--root',str(root)]));assert len(report['findings'])==3 and not report['partial'];checks.append('CLI downloads scan preserves Unicode and special characters in JSON paths')
  report=json.loads(run(['scan','security','--root',str(root)]));assert any('No security verdict' in w for w in report['warnings']);checks.append('CLI protection reports that no malware verdict is available')
  after={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in root.iterdir()};assert before==after;checks.append('All CLI scans leave fixture names and bytes unchanged')
+ schedule_root=root/'schedule-fixture';jobs=schedule_root/'Library/LaunchDaemons';jobs.mkdir(parents=True)
+ (jobs/'hourly.plist').write_bytes(plistlib.dumps({'Label':'org.fixture.hourly','StartInterval':3600,'ProgramArguments':['/usr/bin/true']}))
+ report=json.loads(run(['scan','periodicJobs','--root',str(schedule_root)]));assert len(report['findings'])==1 and '3600 seconds' in report['findings'][0]['reason'] and not report['findings'][0]['recoverable'];checks.append('CLI periodic schedule audit recognizes explicit launchd intervals as read-only metadata')
 health=json.loads(run(['health']));assert 0<=health['cpuPercent']<=100 and 0<=health['usedMemory']<=health['physicalMemory'] and health['diskTotal']>0;checks.append('CLI health emits finite CPU, memory and storage values')
 print(json.dumps({'checks':checks,'errors':[],'processInventoryAvailable':not health['processes'].startswith('Process inventory unavailable')},indent=2))

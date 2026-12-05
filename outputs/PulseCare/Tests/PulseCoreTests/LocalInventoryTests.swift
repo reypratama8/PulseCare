@@ -61,6 +61,20 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertFalse(Scanner.isSafeExternalTrashRoot(volume.appendingPathComponent(".Trashes/501")))
     }
 
+    func testPeriodicJobReviewListsOnlyDeclaredLaunchdSchedules() async throws {
+        let root = try fixture()
+        let jobs = root.appendingPathComponent("Library/LaunchDaemons")
+        try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
+        let scheduled = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.fixture.periodic", "StartInterval": 3600, "ProgramArguments": ["/usr/bin/true"]], format: .xml, options: 0)
+        let unscheduled = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.fixture.on-demand", "ProgramArguments": ["/usr/bin/true"]], format: .xml, options: 0)
+        try scheduled.write(to: jobs.appendingPathComponent("scheduled.plist"))
+        try unscheduled.write(to: jobs.appendingPathComponent("on-demand.plist"))
+        let report = try await Scanner().scan(.periodicJobs, root: root)
+        XCTAssertEqual(report.findings.count, 1)
+        XCTAssertTrue(try XCTUnwrap(report.findings.first).reason.contains("3600 seconds"))
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+    }
+
     func testInventoryRecognizesModelsDownloadsPluginsAndCaches() async throws {
         let root = try fixture()
         let data = Data("fixture".utf8)

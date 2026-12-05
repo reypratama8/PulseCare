@@ -192,6 +192,17 @@ public actor Scanner {
                             let label = plist["Label"] as? String ?? url.lastPathComponent
                             let missing = program?.hasPrefix("/") == true && !fm.fileExists(atPath: program!)
                             add(s, missing ? "Broken startup entry" : "Startup entry", "\(label) • \(program ?? "Executable not declared"). \(missing ? "Declared executable is missing." : "Manage enable/disable through System Settings.")", recoverable: false)
+                        case .periodicJobs:
+                            guard url.pathExtension.lowercased() == "plist", s.bytes <= 1_048_576 else { return }
+                            let handle = try Self.openVerified(s); defer { try? handle.close() }
+                            let data = try handle.read(upToCount: 1_048_577) ?? Data(); try Self.verify(handle, s)
+                            guard data.count == s.bytes, let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { skipped += 1; return }
+                            var schedule: String?
+                            if let interval = plist["StartInterval"] { schedule = "StartInterval: \(interval) seconds" }
+                            if let calendar = plist["StartCalendarInterval"] { schedule = "StartCalendarInterval: \(String(describing: calendar))" }
+                            guard let schedule else { return }
+                            let label = plist["Label"] as? String ?? url.deletingPathExtension().lastPathComponent
+                            add(s, "Scheduled launchd job", "\(label) • \(schedule). Inventory only; launchd controls execution.", recoverable: false)
                         case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
                         case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
                         case .aiModels:
@@ -436,6 +447,14 @@ public actor Scanner {
         case .slackDownloads: return [(root, "Slack export downloads")]
         case .preferences: return dirs([("Library/Preferences", "User preferences")])
         case .startup: return dirs([("Library/LaunchAgents", "User launch agents")])
+        case .periodicJobs:
+            let userAgents = root.path == "/" ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents") : root.appendingPathComponent("Library/LaunchAgents")
+            return [
+                (root.appendingPathComponent("System/Library/LaunchDaemons"), "System launch daemons"),
+                (root.appendingPathComponent("Library/LaunchDaemons"), "Shared launch daemons"),
+                (root.appendingPathComponent("Library/LaunchAgents"), "Shared launch agents"),
+                (userAgents, "User launch agents")
+            ]
         case .cloud: return dirs([("Library/CloudStorage", "File Provider storage"), ("Library/Mobile Documents/com~apple~CloudDocs", "iCloud Drive"), ("Dropbox", "Dropbox")])
         case .aiModels: return dirs([(".ollama/models", "Ollama models"), (".lmstudio/models", "LM Studio models"), (".cache/huggingface/hub", "Hugging Face models")])
         case .mailAttachments: return dirs([("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", "Mail downloads")])
