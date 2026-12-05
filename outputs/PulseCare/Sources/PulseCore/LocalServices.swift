@@ -3,6 +3,10 @@ import CSQLite
 import Darwin
 
 public struct LocalMailMessage: Codable, Sendable, Identifiable {
+    public init(indexNumber: Int, rowID: Int64, sender: String, subject: String, mailbox: String, date: Date?, attachmentCount: Int, newsletterHint: Bool) {
+        self.indexNumber = indexNumber; self.rowID = rowID; self.sender = sender; self.subject = subject
+        self.mailbox = mailbox; self.date = date; self.attachmentCount = attachmentCount; self.newsletterHint = newsletterHint
+    }
     public var id: String { "\(indexNumber):\(rowID)" }
     public let indexNumber: Int
     public let rowID: Int64
@@ -27,6 +31,7 @@ public struct LocalMailReport: Codable, Sendable {
             let label = message.mailbox.removingPercentEncoding ?? message.mailbox
             let name = label.split(separator: "/").last?.lowercased() ?? ""
             switch feature {
+            case "cleanup.mailtrash": return ["trash", "deleted items", "deleted messages", "bin"].contains(name)
             case "email.newsletters", "email.unsubscribe": return message.newsletterHint
             case "email.drafts": return ["draft", "drafts"].contains(name)
             case "email.spam": return ["junk", "spam", "junk e-mail"].contains(name)

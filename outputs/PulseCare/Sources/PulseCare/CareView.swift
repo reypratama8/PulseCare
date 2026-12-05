@@ -144,7 +144,7 @@ struct CareView: View {
                     else if model.feature.scan != nil { Button(model.feature.scan == .appLeftovers ? "Review Leftovers" : "Scan", systemImage: "magnifyingglass") { model.scan() }.buttonStyle(.borderedProminent) }
                 }
                 if model.feature.id == "performance.snapshots" { Button("Inspect Local Snapshots") { model.inspectSnapshots() }.disabled(model.busy) }
-                if model.module == .email { Button("Inspect Local Mail", systemImage: "envelope.badge") { model.inspectLocalMail() }.disabled(model.busy) }
+                if model.module == .email || model.feature.id == "cleanup.mailtrash" { Button("Inspect Local Mail", systemImage: "envelope.badge") { model.inspectLocalMail() }.disabled(model.busy) }
                 if model.module == .cloud { Button("Inspect Local Folders", systemImage: "externaldrive") { model.inspectLocalCloud() }.disabled(model.busy) }
                 if model.busy { ProgressView().progressViewStyle(.linear).accessibilityLabel("Working") }
             }.padding(.horizontal, 26)
@@ -154,7 +154,7 @@ struct CareView: View {
             }
             else if model.module == .performance { maintenanceTools }
             else if model.module == .tools { toolbox }
-            else if model.module == .email, let report = model.localMail { localMail(report) }
+            else if (model.module == .email || model.feature.id == "cleanup.mailtrash"), let report = model.localMail { localMail(report) }
             else if model.module == .cloud, !model.localCloud.isEmpty { localCloud(model.localCloud) }
             else { emptyState }
             Spacer(minLength: 0)

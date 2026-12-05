@@ -18,18 +18,20 @@ final class LocalServicesTests: XCTestCase {
         INSERT INTO addresses VALUES (1, 'digest@example.test');
         INSERT INTO subjects VALUES (1, 'Weekly newsletter — unsubscribe');
         INSERT INTO messages VALUES (7, 1, 1, 'INBOX', 800000000);
+        INSERT INTO messages VALUES (8, 1, 1, 'INBOX/Trash', 800000001);
         INSERT INTO attachments VALUES (1, 7);
         """
         XCTAssertEqual(sqlite3_exec(db, schema, nil, nil, nil), SQLITE_OK)
         sqlite3_close(db); db = nil
         let before = try Data(contentsOf: index)
         let report = try LocalServices.inspectMail(home: home)
-        XCTAssertEqual(report.messages.count, 1)
+        XCTAssertEqual(report.messages.count, 2)
         XCTAssertEqual(report.messages[0].sender, "digest@example.test")
-        XCTAssertEqual(report.messages[0].attachmentCount, 1)
-        XCTAssertTrue(report.messages[0].newsletterHint)
+        XCTAssertEqual(report.messages.first { $0.rowID == 7 }?.attachmentCount, 1)
+        XCTAssertTrue(report.messages.first { $0.rowID == 7 }?.newsletterHint == true)
         XCTAssertFalse(report.partial)
-        XCTAssertEqual(report.messages(for: "email.unsubscribe").map(\.rowID), [7])
+        XCTAssertEqual(report.messages(for: "email.unsubscribe").map(\.rowID), [8, 7])
+        XCTAssertEqual(report.messages(for: "cleanup.mailtrash").map(\.rowID), [8])
         XCTAssertEqual(try Data(contentsOf: index), before)
     }
 

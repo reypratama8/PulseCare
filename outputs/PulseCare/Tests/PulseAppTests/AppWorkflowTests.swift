@@ -153,6 +153,20 @@ import PulseCore
         model.navigate(.clutter)
         XCTAssertNil(model.localMail)
     }
+    func testCleanupMailTrashUsesReadOnlyLocalIndexWorkflow() throws {
+        let (home,vault,preferences) = try fixture()
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.cleanup)
+        let feature = try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.mailtrash" })
+        XCTAssertEqual(feature.status, .implemented)
+        model.localMail = LocalMailReport(messages: [
+            LocalMailMessage(indexNumber: 0, rowID: 1, sender: "sender", subject: "keep", mailbox: "INBOX", date: nil, attachmentCount: 0, newsletterHint: false),
+            LocalMailMessage(indexNumber: 0, rowID: 2, sender: "sender", subject: "trash", mailbox: "INBOX/Trash", date: nil, attachmentCount: 0, newsletterHint: false)
+        ], databaseCount: 1, warnings: [])
+        model.choose(feature)
+        XCTAssertEqual(model.localMail?.messages(for: feature.id).map(\.rowID), [2])
+        XCTAssertEqual(model.feature.id, "cleanup.mailtrash")
+    }
 
     func testSpaceMapMovesAndRestoresSelectedFile() async throws {
         let (home, vault, preferences) = try fixture()

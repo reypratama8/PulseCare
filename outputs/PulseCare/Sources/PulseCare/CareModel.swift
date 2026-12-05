@@ -46,7 +46,7 @@ import PulseCore
     func choose(_ f: Feature) {
         guard !busy || isScanning else { return }
         cancel(); feature = f; report = nil; snapshotNames = nil; selection = []; message = ""
-        if f.module != .email { localMail = nil }
+        if f.module != .email && f.id != "cleanup.mailtrash" { localMail = nil }
         if f.module != .cloud { localCloud = [] }
         if f.scan == .systemCaches || f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
         else if f.scan == .externalTrash { root = URL(fileURLWithPath: "/Volumes") }
@@ -230,7 +230,7 @@ import PulseCore
         let url: String
         if f.id.contains("macos") || f.id.contains("updat") { url = "x-apple.systempreferences:com.apple.Software-Update-Settings.extension" }
         else if f.id == "performance.snapshots" { url = "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension" }
-        else if f.id == "performance.mail" || f.id == "cleanup.mailtrash" { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mail.app")); return }
+        else if f.id == "performance.mail" { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mail.app")); return }
         else if f.id == "clutter.photos" { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Photos.app")); return }
         else if f.module == .cleanup || f.id == "performance.purgeable" { url = "x-apple.systempreferences:com.apple.settings.Storage" }
         else if f.module == .performance { url = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" }
