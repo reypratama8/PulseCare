@@ -84,26 +84,28 @@ public enum LocalServices {
         for (indexNumber, database) in databases.sorted(by: { $0.path < $1.path }).enumerated() {
             if isCancelled() || Date().timeIntervalSince(started) >= maxSeconds { partial = true; break }
             guard messages.count < limit else { warnings.append("Message listing capped at \(limit) local records."); break }
-            var handle: OpaquePointer?
-            guard sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let handle else {
-                warnings.append("A Mail database was unavailable. Close Mail or grant Files and Folders access to inspect it.")
-                partial = true
-                continue
-            }
-            defer { sqlite3_close(handle) }
-            sqlite3_busy_timeout(handle, 500)
-            var columns: OpaquePointer?
-            var hasMailboxURL = false
-            if sqlite3_prepare_v2(handle, "PRAGMA table_info(mailboxes)", -1, &columns, nil) == SQLITE_OK,
-               let columns {
-                while sqlite3_step(columns) == SQLITE_ROW {
-                    if columnText(columns, 1).lowercased() == "url" { hasMailboxURL = true }
+            do {
+                var handle: OpaquePointer?
+                guard sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let handle else {
+                    if let handle { sqlite3_close(handle) }
+                    warnings.append("A Mail database was unavailable. Close Mail or grant Files and Folders access to inspect it.")
+                    partial = true
+                    continue
                 }
-                sqlite3_finalize(columns)
-            }
-            let mailboxValue = hasMailboxURL ? "COALESCE(box.url, '')" : "COALESCE(m.mailbox, '')"
-            let mailboxJoin = hasMailboxURL ? "LEFT JOIN mailboxes box ON box.ROWID = m.mailbox" : ""
-            let sql = """
+                defer { sqlite3_close(handle) }
+                sqlite3_busy_timeout(handle, 500)
+                var columns: OpaquePointer?
+                var hasMailboxURL = false
+                if sqlite3_prepare_v2(handle, "PRAGMA table_info(mailboxes)", -1, &columns, nil) == SQLITE_OK,
+                   let columns {
+                    defer { sqlite3_finalize(columns) }
+                    while sqlite3_step(columns) == SQLITE_ROW {
+                        if columnText(columns, 1).lowercased() == "url" { hasMailboxURL = true }
+                    }
+                }
+                let mailboxValue = hasMailboxURL ? "COALESCE(box.url, '')" : "COALESCE(m.mailbox, '')"
+                let mailboxJoin = hasMailboxURL ? "LEFT JOIN mailboxes box ON box.ROWID = m.mailbox" : ""
+                let sql = """
             SELECT m.ROWID, COALESCE(a.addressData, ''), COALESCE(s.subject, ''), \(mailboxValue), COALESCE(m.date_received, 0),
                    (SELECT COUNT(*) FROM attachments a2 WHERE a2.message_id = m.ROWID)
             FROM messages m
@@ -112,26 +114,27 @@ public enum LocalServices {
             \(mailboxJoin)
             ORDER BY m.date_received DESC LIMIT ?
             """
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                warnings.append("Mail database schema differs from the supported local index. No data was changed.")
-                partial = true
-                continue
-            }
-            defer { sqlite3_finalize(statement) }
-            sqlite3_bind_int(statement, 1, Int32(max(0, limit - messages.count)))
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if isCancelled() || Date().timeIntervalSince(started) >= maxSeconds { partial = true; break }
-                let rowID = sqlite3_column_int64(statement, 0)
-                let sender = columnText(statement, 1)
-                let subject = columnText(statement, 2)
-                let mailbox = columnText(statement, 3)
-                let rawDate = sqlite3_column_double(statement, 4)
-                let date = rawDate > 0 ? Date(timeIntervalSinceReferenceDate: rawDate) : nil
-                let attachments = Int(sqlite3_column_int(statement, 5))
-                let combined = (sender + " " + subject).lowercased()
-                let newsletter = combined.contains("unsubscribe") || combined.contains("newsletter") || combined.contains("mailing list")
-                messages.append(LocalMailMessage(indexNumber: indexNumber, rowID: rowID, sender: sender, subject: subject, mailbox: mailbox, date: date, attachmentCount: attachments, newsletterHint: newsletter))
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                    warnings.append("Mail database schema differs from the supported local index. No data was changed.")
+                    partial = true
+                    continue
+                }
+                defer { sqlite3_finalize(statement) }
+                sqlite3_bind_int(statement, 1, Int32(max(0, limit - messages.count)))
+                while sqlite3_step(statement) == SQLITE_ROW {
+                    if isCancelled() || Date().timeIntervalSince(started) >= maxSeconds { partial = true; break }
+                    let rowID = sqlite3_column_int64(statement, 0)
+                    let sender = columnText(statement, 1)
+                    let subject = columnText(statement, 2)
+                    let mailbox = columnText(statement, 3)
+                    let rawDate = sqlite3_column_double(statement, 4)
+                    let date = rawDate > 0 ? Date(timeIntervalSinceReferenceDate: rawDate) : nil
+                    let attachments = Int(sqlite3_column_int(statement, 5))
+                    let combined = (sender + " " + subject).lowercased()
+                    let newsletter = combined.contains("unsubscribe") || combined.contains("newsletter") || combined.contains("mailing list")
+                    messages.append(LocalMailMessage(indexNumber: indexNumber, rowID: rowID, sender: sender, subject: subject, mailbox: mailbox, date: date, attachmentCount: attachments, newsletterHint: newsletter))
+                }
             }
         }
         if messages.count >= limit { warnings.append("Message listing capped at \(limit) local records."); partial = true }
