@@ -55,6 +55,7 @@ import PulseCore
             switch f.scan {
             case .plugins?: root = home
             case .installers?: root = home.appendingPathComponent("Downloads")
+            case .appLeftovers?: root = URL(fileURLWithPath: "/Applications")
             default: root = URL(fileURLWithPath:"/Applications")
             }
         }
@@ -86,6 +87,7 @@ import PulseCore
         let smartReview = feature.id == "smart.quick"
         let task = Task.detached(priority: .utility) {
             if smartReview { return try await Scanner().smartReview(root: root) }
+            if kind == .appLeftovers { return try await Scanner().applicationLeftovers(applications: root, home: home) }
             if kind == .appResources { return try await Scanner().applicationResources(app: root, home: home, includeBundle: includeBundle) }
             return try await Scanner().scan(kind, root: root, targetCategories:categories)
         }

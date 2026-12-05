@@ -126,6 +126,25 @@ final class CategoryTests: XCTestCase {
         XCTAssertEqual(report.findings.count, 2)
         XCTAssertTrue(report.partial)
     }
+    func testAppLeftoversUsesOnlyExactAbsentBundleIdentifiersAndIsReadOnly() async throws {
+        let root = try fixture(), apps = root.appendingPathComponent("Applications"), home = root.appendingPathComponent("Home")
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        func info(_ id: String) throws -> Data { try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .xml, options: 0) }
+        _ = try file(apps, "Installed.app/Contents/Info.plist", bytes: try info("org.example.installed"))
+        let orphan = try file(home, "Library/Caches/org.example.removed/cache", bytes: Data("keep me".utf8))
+        let savedState = try file(home, "Library/Saved Application State/org.example.removed.savedState/state", bytes: Data("saved state".utf8))
+        _ = try file(home, "Library/Preferences/unrelated.plist", bytes: try info("org.example.removed"))
+        _ = try file(home, "Library/Application Support/Acme Vendor/data", bytes: Data("not attributable".utf8))
+        _ = try file(home, "Library/Caches/org.example.installed/cache", bytes: Data("installed".utf8))
+        let report = try await Scanner().applicationLeftovers(applications: apps, home: home)
+        XCTAssertEqual(report.findings.count, 2)
+        let paths = report.findings.map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path }
+        XCTAssertTrue(paths.contains(orphan.deletingLastPathComponent().resolvingSymlinksInPath().path))
+        XCTAssertTrue(paths.contains(savedState.deletingLastPathComponent().resolvingSymlinksInPath().path))
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable && $0.reason.contains("Ownership and continued use are unverified") })
+        XCTAssertEqual(try Data(contentsOf: orphan), Data("keep me".utf8))
+    }
     func testSecurityNeverClaimsAMalwareFreeVerdict() async throws {
         let root = try fixture()
         let report = try await Scanner().scan(.security,root:root)

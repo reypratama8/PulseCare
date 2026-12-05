@@ -20,6 +20,8 @@ import PulseCore
         XCTAssertEqual(model.root,root.appendingPathComponent("Downloads"))
         model.choose(FeatureCatalog.all.first { $0.id == "applications.inventory" }!)
         XCTAssertEqual(model.root.path,"/Applications")
+        model.choose(FeatureCatalog.all.first { $0.id == "applications.leftovers" }!)
+        XCTAssertEqual(model.root.path,"/Applications")
     }
     func testCleanupFeatureScansOnlyItsDeclaredCategory() async throws {
         let (root,vault,preferences)=try fixture()
@@ -103,6 +105,30 @@ import PulseCore
         model.navigate(.applications)
         model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "applications.unused" }))
         XCTAssertEqual(model.root.path, "/Applications")
+    }
+    func testAppLeftoversReviewRoutesToInjectedRootsAndCannotSelectResults() async throws {
+        let (home, vault, preferences) = try fixture()
+        let applications = home.appendingPathComponent("Applications")
+        try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
+        let cache = home.appendingPathComponent("Library/Caches/org.example.removed/cache")
+        try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("still here".utf8).write(to: cache)
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.applications)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "applications.leftovers" }))
+        model.root = applications
+        model.scan()
+        try await waitForWork(model)
+        XCTAssertEqual(model.report?.findings.count, 1)
+        XCTAssertFalse(try XCTUnwrap(model.report?.findings.first).recoverable)
+        XCTAssertTrue(model.chosen.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: cache), Data("still here".utf8))
+    }
+    func testAssistantIsClearlyLocalTaskSearchWithoutInferenceService() throws {
+        let feature = try XCTUnwrap(FeatureCatalog.all.first { $0.id == "assistant.eney" })
+        XCTAssertEqual(feature.status, .partial)
+        XCTAssertTrue(feature.detail.contains("no model or network connection"))
+        XCTAssertTrue(FeatureCatalog.all.contains { ($0.title + " " + $0.detail).localizedCaseInsensitiveContains("duplicates") })
     }
 
     func testMailReviewTabsKeepTheLoadedIndex() throws {

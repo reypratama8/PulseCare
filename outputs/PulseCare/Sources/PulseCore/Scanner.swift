@@ -28,6 +28,7 @@ public actor Scanner {
     public func scan(_ kind: ScanKind, root: URL, limits: ScanLimits = ScanLimits(), targetCategories: Set<String>? = nil) async throws -> ScanReport {
         if kind == .trash { return try await trashInventory(home: root, limits: limits) }
         if kind == .documentVersions { return try await documentVersions(root: root) }
+        if kind == .appLeftovers { return try await applicationLeftovers(applications: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
         if kind == .appResources { return try await applicationResources(app: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
         try Task.checkCancellation()
         let root = URL(fileURLWithPath: try canonicalPath(root.path))
@@ -195,7 +196,7 @@ public actor Scanner {
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
                         case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
-                        case .applications, .appResources: break
+                        case .applications, .appResources, .appLeftovers: break
                         }
                     } catch is CancellationError { throw CancellationError() }
                     catch { skipped += 1; warn("\(url.path): \(error.localizedDescription)") }
@@ -291,6 +292,81 @@ public actor Scanner {
         }
         warnings.append("Only exact bundle-ID paths are associated. Shared containers, vendor-named folders, external data and system-wide resources are not included.")
         return ScanReport(kind: .appResources, root: home.path, findings: findings.sorted { $0.bytes > $1.bytes }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: logical, totalAllocatedBytes: allocated)
+    }
+
+    public func applicationLeftovers(applications: URL, home: URL, limits: ScanLimits = ScanLimits()) async throws -> ScanReport {
+        try Task.checkCancellation()
+        let started = Date()
+        let applications = URL(fileURLWithPath: try canonicalPath(applications.path))
+        let home = URL(fileURLWithPath: try canonicalPath(home.path))
+        guard try FileSnapshot.capture(applications).directory, try FileSnapshot.capture(home).directory else { throw CareError.unsafePath }
+        let fm = FileManager.default
+        var installed = Set<String>(), warnings: [String] = [], examined = 0, skipped = 0, installedScanPartial = false
+        func warn(_ value: String) { if warnings.count < 20 { warnings.append(value) } }
+        let appEnumerator = fm.enumerator(at: applications, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey], options: [.skipsHiddenFiles], errorHandler: { url, error in
+            skipped += 1; warn("Application folder access issue: \(url.lastPathComponent) (\(error.localizedDescription))"); return true
+        })
+        if let appEnumerator {
+            while let url = appEnumerator.nextObject() as? URL {
+                try Task.checkCancellation()
+                if examined >= limits.maxFiles || Date().timeIntervalSince(started) >= limits.maxSeconds { installedScanPartial = true; break }
+                examined += 1
+                let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                if values?.isSymbolicLink == true { appEnumerator.skipDescendants(); skipped += 1; continue }
+                guard url.pathExtension == "app", values?.isDirectory == true else { continue }
+                appEnumerator.skipDescendants()
+                do {
+                    let info = try Self.readPlist(url.appendingPathComponent("Contents/Info.plist"))
+                    if let id = info["CFBundleIdentifier"] as? String, Self.validBundleIdentifier(id) { installed.insert(id) }
+                } catch { skipped += 1; warn("Could not identify an installed app bundle: \(url.lastPathComponent)") }
+            }
+        } else { skipped += 1; warn("Could not enumerate the Applications folder.") }
+
+        if installedScanPartial {
+            warn("The installed-app inventory reached its scan limit. No leftover candidates were reported because the installed-app list may be incomplete.")
+            return ScanReport(kind: .appLeftovers, root: home.path, findings: [], examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: true, warnings: warnings, totalLogicalBytes: 0, totalAllocatedBytes: 0)
+        }
+
+        var findings: [Finding] = []
+        let roots = ["Library/Preferences", "Library/Caches", "Library/Logs", "Library/Application Support", "Library/Containers", "Library/Saved Application State"]
+        for relative in roots {
+            try Task.checkCancellation()
+            guard examined < limits.maxFiles, findings.count < limits.maxResults, Date().timeIntervalSince(started) < limits.maxSeconds else { break }
+            let root = home.appendingPathComponent(relative)
+            guard fm.fileExists(atPath: root.path) else { continue }
+            let resolved: String
+            do { resolved = try canonicalPath(root.path) } catch { skipped += 1; continue }
+            guard resolved == root.path else { skipped += 1; warn("Skipped redirected support root: \(relative)"); continue }
+            let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
+                skipped += 1; warn("Support folder access issue: \(url.lastPathComponent) (\(error.localizedDescription))"); return true
+            })
+            guard let enumerator else { skipped += 1; continue }
+            while let url = enumerator.nextObject() as? URL {
+                try Task.checkCancellation()
+                if examined >= limits.maxFiles || findings.count >= limits.maxResults || Date().timeIntervalSince(started) >= limits.maxSeconds { break }
+                examined += 1
+                if examined % 256 == 0 { await Task.yield() }
+                do {
+                    let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                    if values.isSymbolicLink == true { enumerator.skipDescendants(); skipped += 1; continue }
+                    var name = url.lastPathComponent
+                    for suffix in [".savedState", ".plist"] where name.hasSuffix(suffix) { name.removeLast(suffix.count) }
+                    guard Self.validBundleIdentifier(name), !installed.contains(name) else { continue }
+                    let snapshot = try FileSnapshot.capture(url)
+                    guard RecoveryStore.contains(snapshot.path, root: resolved) else { skipped += 1; continue }
+                    if values.isDirectory == true { enumerator.skipDescendants() }
+                    findings.append(Finding(snapshot: snapshot, category: "Possible app leftover", reason: "Exact bundle identifier \(name); no matching app bundle was found in the scanned Applications folder. Ownership and continued use are unverified. Read-only review only.", recoverable: false))
+                } catch { skipped += 1; warn("Skipped unreadable support item: \(url.lastPathComponent)") }
+            }
+        }
+        let partial = examined >= limits.maxFiles || findings.count >= limits.maxResults || Date().timeIntervalSince(started) >= limits.maxSeconds
+        if partial { warn("Application leftover review reached a file, result or time limit. Results are partial.") }
+        warn("Only exact reverse-DNS bundle-ID matches are listed. Vendor-name matches, shared folders, databases and external support paths are excluded. Candidates are never selectable for removal.")
+        return ScanReport(kind: .appLeftovers, root: home.path, findings: findings.sorted { $0.path < $1.path }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: 0, totalAllocatedBytes: 0)
+    }
+
+    static func validBundleIdentifier(_ value: String) -> Bool {
+        value.count <= 255 && value.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$"#, options: .regularExpression) != nil
     }
 
     static func targets(_ kind: ScanKind, root: URL) -> [(URL, String)] {

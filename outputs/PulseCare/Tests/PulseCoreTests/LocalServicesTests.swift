@@ -28,6 +28,7 @@ final class LocalServicesTests: XCTestCase {
         XCTAssertEqual(report.messages[0].sender, "digest@example.test")
         XCTAssertEqual(report.messages[0].attachmentCount, 1)
         XCTAssertTrue(report.messages[0].newsletterHint)
+        XCTAssertEqual(report.messages(for: "email.unsubscribe").map(\.rowID), [7])
         XCTAssertEqual(try Data(contentsOf: index), before)
     }
 
@@ -43,5 +44,6 @@ final class LocalServicesTests: XCTestCase {
         XCTAssertEqual(provider.localBytes, 5)
         XCTAssertTrue(provider.note.contains("Remote sync state"))
         XCTAssertFalse(provider.note.localizedCaseInsensitiveContains("verified"))
+        XCTAssertTrue(FeatureCatalog.all.first { $0.id == "cloud.remote" }?.detail.contains("Remote inventory") == true)
     }
 }

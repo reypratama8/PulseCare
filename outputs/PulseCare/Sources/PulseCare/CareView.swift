@@ -140,7 +140,7 @@ struct CareView: View {
                     if model.feature.scan == .space { Button { model.drill(model.root.deletingLastPathComponent()) } label: { Image(systemName: "arrow.up") }.help("Scan parent folder").disabled(model.busy || model.root.path == "/") }
                     Spacer(); Button(model.feature.scan == .documentVersions ? "Choose Document…" : model.feature.scan == .appResources ? "Choose App…" : "Choose Folder…") { model.chooseFolder() }.disabled(model.busy)
                     if model.busy { Button("Cancel Scan") { model.cancel() }.disabled(!model.isScanning) }
-                    else if model.feature.scan != nil { Button("Scan", systemImage: "magnifyingglass") { model.scan() }.buttonStyle(.borderedProminent) }
+                    else if model.feature.scan != nil { Button(model.feature.scan == .appLeftovers ? "Review Leftovers" : "Scan", systemImage: "magnifyingglass") { model.scan() }.buttonStyle(.borderedProminent) }
                 }
                 if model.feature.id == "performance.snapshots" { Button("Inspect Local Snapshots") { model.inspectSnapshots() }.disabled(model.busy) }
                 if model.module == .email { Button("Inspect Local Mail", systemImage: "envelope.badge") { model.inspectLocalMail() }.disabled(model.busy) }
@@ -247,6 +247,9 @@ struct CareView: View {
             if report.kind == .space { spaceBars(report) }
             List {
                 ForEach(Array(findings.prefix(visibleCount))) { finding in
+                    let sizeLabel = finding.snapshot.directory && finding.measuredBytes == nil
+                        ? ([ScanKind.applications, .appResources].contains(report.kind) ? "Bundle" : "Folder")
+                        : displayBytes(finding.bytes)
                     HStack(alignment: .top, spacing: 12) {
                         Toggle("Select \(URL(fileURLWithPath: finding.path).lastPathComponent)", isOn: Binding(get: { model.selection.contains(finding.id) }, set: { if $0 { model.selection.insert(finding.id) } else { model.selection.remove(finding.id) } })).labelsHidden().disabled(!finding.recoverable || model.busy)
                         VStack(alignment: .leading, spacing: 4) {
@@ -255,7 +258,7 @@ struct CareView: View {
                             Text(finding.reason).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(finding.reason)
                         }
                         Spacer()
-                        Text(finding.snapshot.directory && finding.measuredBytes == nil ? "Bundle" : displayBytes(finding.bytes)).font(.callout.monospacedDigit())
+                        Text(sizeLabel).font(.callout.monospacedDigit())
                         if report.kind == .space && finding.snapshot.directory { Button("Open") { model.drill(URL(fileURLWithPath: finding.path)) }.disabled(model.busy) }
                         Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: finding.path)]) } label: { Image(systemName: "arrow.up.forward.square") }.help("Reveal in Finder")
                     }.padding(.vertical, 6)
