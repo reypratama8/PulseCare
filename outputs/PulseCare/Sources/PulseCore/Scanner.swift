@@ -140,7 +140,7 @@ public actor Scanner {
                         case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
                         case .aiModels, .mailAttachments, .backups, .trash, .plugins:
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
-                        case .downloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
+                        case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
                         case .applications, .appResources: break
                         }
@@ -245,6 +245,7 @@ public actor Scanner {
         switch kind {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
         case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox")])
+        case .slackDownloads: return [(root, "Slack export downloads")]
         case .preferences: return dirs([("Library/Preferences", "User preferences")])
         case .startup: return dirs([("Library/LaunchAgents", "User launch agents")])
         case .cloud: return dirs([("Library/CloudStorage", "File Provider storage"), ("Library/Mobile Documents/com~apple~CloudDocs", "iCloud Drive"), ("Dropbox", "Dropbox")])
