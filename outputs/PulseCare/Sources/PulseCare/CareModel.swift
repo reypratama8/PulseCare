@@ -12,6 +12,7 @@ import PulseCore
     @Published var busy = false
     @Published var message = ""
     @Published var query = ""
+    @Published var snapshotNames: [String]?
     @Published var health: HealthSnapshot?
     @Published var localMail: LocalMailReport?
     @Published var localCloud: [LocalCloudProvider] = []
@@ -38,16 +39,16 @@ import PulseCore
         guard !busy || isScanning else { return }
         cancel(); self.module = module
         feature = FeatureCatalog.all.first { $0.module == module }!
-        report = nil; localMail = nil; localCloud = []; selection = []; message = ""; query = ""
+        report = nil; snapshotNames = nil; localMail = nil; localCloud = []; selection = []; message = ""; query = ""
         root = module == .applications ? URL(fileURLWithPath: "/Applications") : home
         if module == .clutter { root.appendPathComponent("Downloads") }
     }
     func choose(_ f: Feature) {
         guard !busy || isScanning else { return }
-        cancel(); feature = f; report = nil; selection = []; message = ""
+        cancel(); feature = f; report = nil; snapshotNames = nil; selection = []; message = ""
         if f.module != .email { localMail = nil }
         if f.module != .cloud { localCloud = [] }
-        if f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
+        if f.scan == .systemCaches || f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
         else if f.scan == .languages || f.scan == .universalBinaries { root = URL(fileURLWithPath: "/Applications") }
         else if f.module == .cleanup { root = home }
         if f.module == .applications {
@@ -61,12 +62,14 @@ import PulseCore
     func chooseFolder() {
         guard !busy else { return }
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
+        if feature.scan == .documentVersions { panel.canChooseFiles = true; panel.canChooseDirectories = false }
         if feature.scan == .appResources { panel.canChooseFiles = true; panel.allowedContentTypes = [.applicationBundle]; panel.treatsFilePackagesAsDirectories = false }
         panel.allowsMultipleSelection = false; panel.directoryURL = root
         if panel.runModal() == .OK, let url = panel.url { cancel(); root = url; report = nil; selection = [] }
     }
     func scan() {
         guard let kind = feature.scan, !busy else { return }
+        if kind == .documentVersions && ((try? FileSnapshot.capture(root).directory) != false) { message = "Choose a document first."; chooseFolder(); return }
         if kind == .appResources && root.pathExtension != "app" { message = "Choose an application bundle first."; chooseFolder(); return }
         selection = []; report = nil; message = ""; busy = true
         let id = UUID(); generation = id; let root = root, home = home
@@ -152,6 +155,20 @@ import PulseCore
                 }
             }
         } catch { message = error.localizedDescription }
+    }
+    func inspectSnapshots() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            do {
+                let output = try await Task.detached(priority: .utility) {
+                    try SnapshotInventory.capture()
+                }.value
+                snapshotNames = output
+                message = output.isEmpty ? "No local Time Machine snapshots were reported." : "Found \(output.count) local Time Machine snapshots."
+            } catch { message = error.localizedDescription }
+            busy = false
+        }
     }
     func refreshHealth() {
         guard !busy else { return }; busy = true

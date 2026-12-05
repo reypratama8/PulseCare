@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public enum ScanKind: String, CaseIterable, Codable, Sendable, Identifiable {
-    case languages, universalBinaries, legacyBinaries, systemLogs, deletedUsers, slackDownloads, preferences, cleanup, largeFiles, oldFiles, duplicates, similarImages, space, applications, appResources, privacy, startup, cloud, aiModels, mailAttachments, installers, downloads, backups, trash, plugins, security
+    case systemCaches, applicationUsage, documentVersions, languages, universalBinaries, legacyBinaries, systemLogs, deletedUsers, slackDownloads, preferences, cleanup, largeFiles, oldFiles, duplicates, similarImages, space, applications, appResources, privacy, startup, cloud, aiModels, mailAttachments, installers, downloads, backups, trash, plugins, security
     public var id: String { rawValue }
 }
 public struct ScanLimits: Sendable {

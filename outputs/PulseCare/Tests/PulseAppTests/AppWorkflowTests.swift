@@ -72,6 +72,39 @@ import PulseCore
         XCTAssertEqual(try Data(contentsOf:b),Data("same".utf8))
         XCTAssertTrue(model.recoveryEntries.isEmpty)
     }
+    func testSnapshotInspectionCompletesThroughAppModel() async throws {
+        let (home, vault, preferences) = try fixture()
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.performance)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "performance.snapshots" }))
+        model.inspectSnapshots()
+        try await waitForWork(model)
+        XCTAssertNotNil(model.snapshotNames, model.message)
+        XCTAssertTrue(model.snapshotNames?.allSatisfy { $0.hasPrefix("com.apple.TimeMachine.") } == true)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "performance.dns" }))
+        XCTAssertNil(model.snapshotNames)
+    }
+
+    func testLocalInventoryRoutesAndDocumentScan() async throws {
+        let (home, vault, preferences) = try fixture()
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.cleanup)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.systemcache" }))
+        XCTAssertEqual(model.root.path, "/")
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.backups" }))
+        XCTAssertEqual(model.root, home)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.versions" }))
+        let document = home.appendingPathComponent("document.txt")
+        try Data("current".utf8).write(to: document)
+        model.root = document
+        model.scan()
+        try await waitForWork(model)
+        XCTAssertEqual(model.report?.kind, .documentVersions)
+        model.navigate(.applications)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "applications.unused" }))
+        XCTAssertEqual(model.root.path, "/Applications")
+    }
+
     func testMailReviewTabsKeepTheLoadedIndex() throws {
         let (home, vault, preferences) = try fixture()
         let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)

@@ -6,3 +6,5 @@ outputs/PulseCare/dist/
 **/.build/
 **/.build-tests/
 **/.swiftpm/
+
+backups/

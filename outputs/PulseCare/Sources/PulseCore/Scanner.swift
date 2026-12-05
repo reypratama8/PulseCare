@@ -3,6 +3,7 @@ import CryptoKit
 import ImageIO
 import CoreGraphics
 import Darwin
+import CoreServices
 
 public actor Scanner {
     public init() {}
@@ -25,6 +26,8 @@ public actor Scanner {
     }
 
     public func scan(_ kind: ScanKind, root: URL, limits: ScanLimits = ScanLimits(), targetCategories: Set<String>? = nil) async throws -> ScanReport {
+        if kind == .trash { return try await trashInventory(home: root, limits: limits) }
+        if kind == .documentVersions { return try await documentVersions(root: root) }
         if kind == .appResources { return try await applicationResources(app: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
         try Task.checkCancellation()
         let root = URL(fileURLWithPath: try canonicalPath(root.path))
@@ -65,17 +68,31 @@ public actor Scanner {
                         let s = try FileSnapshot.capture(url)
                         guard RecoveryStore.contains(s.path, root: targetPath) else { skipped += 1; return }
                         if !seen.insert("\(s.device):\(s.inode)").inserted { skipped += 1; return }
-                        if kind == .applications, url.pathExtension == "app", s.directory {
+                        if [.applications, .applicationUsage].contains(kind), url.pathExtension == "app", s.directory {
                             enumerator.skipDescendants()
                             let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any] ?? [:]
                             let id = info["CFBundleIdentifier"] as? String ?? "Unknown bundle ID"
                             let version = info["CFBundleShortVersionString"] as? String ?? "Unknown version"
-                            add(s, "Application", "\(id) • \(version). Bundle size is directory metadata, not recursive storage. Related files require a separate explicit folder scan.", recoverable: !id.hasPrefix("com.apple."))
+                            if kind == .applicationUsage {
+                                let metadata = MDItemCreate(kCFAllocatorDefault, url.path as CFString)
+                                let lastUse = metadata.flatMap { MDItemCopyAttribute($0, kMDItemLastUsedDate) as? Date }
+                                let category = lastUse.map { Date().timeIntervalSince($0) > 180 * 86400 ? "Last observed use over 180 days ago" : "Recently used" } ?? "Usage metadata unavailable"
+                                add(s, category, "\(id) • \(version). Last observed use: \(lastUse?.formatted() ?? "Unknown"). Spotlight metadata can be incomplete.", recoverable: false)
+                            } else {
+                                add(s, "Application", "\(id) • \(version). Bundle size is directory metadata, not recursive storage. Related files require a separate explicit folder scan.", recoverable: !id.hasPrefix("com.apple."))
+                            }
                             return
                         }
                         if kind == .plugins, s.directory, ["component", "vst", "vst3", "aaxplugin", "bundle"].contains(url.pathExtension.lowercased()) {
                             enumerator.skipDescendants()
-                            add(s, "Audio plugin", "Plugin bundle inventory. Review in Finder or the owning audio application.", recoverable: false)
+                            let metadata = (try? Self.bundleMetadata(url)) ?? "Malformed or unreadable bundle metadata"
+                            add(s, "Audio plugin", metadata + ". Review in the owning audio application.", recoverable: false)
+                            return
+                        }
+                        if kind == .backups, s.directory, url.deletingLastPathComponent().path == target.path {
+                            enumerator.skipDescendants()
+                            let metadata = (try? Self.backupMetadata(url)) ?? "Malformed or unreadable backup metadata. Review this backup folder."
+                            add(s, "Device backup", metadata, recoverable: false)
                             return
                         }
                         if kind == .languages, s.directory, url.pathExtension == "lproj" {
@@ -92,6 +109,10 @@ public actor Scanner {
                         if cloudOnly || s.dataless { skipped += 1; return }
                         logical += s.bytes; allocated += s.allocated
                         switch kind {
+                        case .documentVersions: break
+                        case .applicationUsage: break
+                        case .systemCaches:
+                            add(s, "Shared application cache", "Readable cache entry. Review its path and owning application.", recoverable: false)
                         case .languages: break
                         case .universalBinaries, .legacyBinaries:
                             let handle = try Self.openVerified(s)
@@ -157,7 +178,13 @@ public actor Scanner {
                             add(s, missing ? "Broken startup entry" : "Startup entry", "\(label) • \(program ?? "Executable not declared"). \(missing ? "Declared executable is missing." : "Manage enable/disable through System Settings.")", recoverable: false)
                         case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
                         case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
-                        case .systemLogs, .deletedUsers, .aiModels, .mailAttachments, .backups, .trash, .plugins:
+                        case .aiModels:
+                            let format = url.pathExtension.lowercased()
+                            let known = ["gguf", "safetensors", "bin", "json"].contains(format) || url.lastPathComponent.hasPrefix("sha256-")
+                            if known { add(s, "Local model " + (format.isEmpty ? "blob" : format), "\(category). \(displayBytes(s.bytes)). Model files may be referenced by several local models.", recoverable: false) }
+                        case .mailAttachments:
+                            add(s, "Mail download: " + (url.pathExtension.isEmpty ? "other" : url.pathExtension.lowercased()), "Downloaded attachment • \(displayBytes(s.bytes)) • modified \(Date(timeIntervalSince1970: Double(s.modifiedSeconds)).formatted()). Review in Finder.", recoverable: false)
+                        case .systemLogs, .deletedUsers, .backups, .trash, .plugins:
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
                         case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
@@ -265,13 +292,14 @@ public actor Scanner {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
         case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox")])
         case .languages, .universalBinaries, .legacyBinaries: return [(root, "Application resources")]
+        case .systemCaches: return dirs([("Library/Caches", "Shared caches")])
         case .systemLogs: return dirs([("Library/Logs", "System logs"), ("private/var/log", "System log files")])
         case .deletedUsers: return dirs([("Users/Deleted Users", "Deleted user archives")])
         case .slackDownloads: return [(root, "Slack export downloads")]
         case .preferences: return dirs([("Library/Preferences", "User preferences")])
         case .startup: return dirs([("Library/LaunchAgents", "User launch agents")])
         case .cloud: return dirs([("Library/CloudStorage", "File Provider storage"), ("Library/Mobile Documents/com~apple~CloudDocs", "iCloud Drive"), ("Dropbox", "Dropbox")])
-        case .aiModels: return dirs([(".ollama/models", "Ollama models"), (".lmstudio/models", "LM Studio models")])
+        case .aiModels: return dirs([(".ollama/models", "Ollama models"), (".lmstudio/models", "LM Studio models"), (".cache/huggingface/hub", "Hugging Face models")])
         case .mailAttachments: return dirs([("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", "Mail downloads")])
         case .backups: return dirs([("Library/Application Support/MobileSync/Backup", "iOS backups")])
         case .trash: return dirs([(".Trash", "Trash")])

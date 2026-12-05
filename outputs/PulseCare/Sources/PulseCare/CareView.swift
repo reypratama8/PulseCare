@@ -138,15 +138,19 @@ struct CareView: View {
                     Image(systemName: "folder").foregroundStyle(careAccent)
                     Text(model.root.path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).help(model.root.path)
                     if model.feature.scan == .space { Button { model.drill(model.root.deletingLastPathComponent()) } label: { Image(systemName: "arrow.up") }.help("Scan parent folder").disabled(model.busy || model.root.path == "/") }
-                    Spacer(); Button(model.feature.scan == .appResources ? "Choose App…" : "Choose Folder…") { model.chooseFolder() }.disabled(model.busy)
+                    Spacer(); Button(model.feature.scan == .documentVersions ? "Choose Document…" : model.feature.scan == .appResources ? "Choose App…" : "Choose Folder…") { model.chooseFolder() }.disabled(model.busy)
                     if model.busy { Button("Cancel Scan") { model.cancel() }.disabled(!model.isScanning) }
                     else if model.feature.scan != nil { Button("Scan", systemImage: "magnifyingglass") { model.scan() }.buttonStyle(.borderedProminent) }
                 }
+                if model.feature.id == "performance.snapshots" { Button("Inspect Local Snapshots") { model.inspectSnapshots() }.disabled(model.busy) }
                 if model.module == .email { Button("Inspect Local Mail", systemImage: "envelope.badge") { model.inspectLocalMail() }.disabled(model.busy) }
                 if model.module == .cloud { Button("Inspect Local Folders", systemImage: "externaldrive") { model.inspectLocalCloud() }.disabled(model.busy) }
                 if model.busy { ProgressView().progressViewStyle(.linear).accessibilityLabel("Working") }
             }.padding(.horizontal, 26)
             if let report = model.report { results(report) }
+            else if let snapshots = model.snapshotNames {
+                List(snapshots, id: \.self) { Text($0).font(.caption.monospaced()).textSelection(.enabled) }
+            }
             else if model.module == .performance { maintenanceTools }
             else if model.module == .tools { toolbox }
             else if model.module == .email, let report = model.localMail { localMail(report) }

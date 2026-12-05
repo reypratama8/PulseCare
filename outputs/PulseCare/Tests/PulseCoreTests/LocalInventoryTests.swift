@@ -1,0 +1,107 @@
+import XCTest
+@testable import PulseCore
+
+final class LocalInventoryTests: XCTestCase {
+    private func fixture() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func write(_ root: URL, _ path: String, _ data: Data) throws -> URL {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+        return url
+    }
+
+    func testBackupDeviceMetadataAndMalformedFolderAreReported() async throws {
+        let root = try fixture()
+        let info = try PropertyListSerialization.data(fromPropertyList: ["Device Name": "Fixture phone", "Product Version": "18", "Product Type": "iPhone"], format: .binary, options: 0)
+        let source = try write(root, "Library/Application Support/MobileSync/Backup/device/Info.plist", info)
+        _ = try write(root, "Library/Application Support/MobileSync/Backup/broken/Info.plist", Data("broken".utf8))
+        let report = try await Scanner().scan(.backups, root: root)
+        XCTAssertEqual(report.findings.count, 2)
+        XCTAssertTrue(report.findings.contains { $0.reason.contains("Fixture phone") })
+        XCTAssertTrue(report.findings.contains { $0.reason.contains("Malformed") })
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertEqual(try Data(contentsOf: source), info)
+    }
+
+    func testTrashAggregatesFoldersAndFilesWithoutMovingAnything() async throws {
+        let root = try fixture()
+        let data = Data("fixture".utf8)
+        let source = try write(root, ".Trash/folder/a", data)
+        _ = try write(root, ".Trash/file", data)
+        let report = try await Scanner().scan(.trash, root: root)
+        XCTAssertEqual(report.findings.count, 2)
+        XCTAssertEqual(report.totalLogicalBytes, 14)
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertEqual(try Data(contentsOf: source), data)
+    }
+
+    func testInventoryRecognizesModelsDownloadsPluginsAndCaches() async throws {
+        let root = try fixture()
+        let data = Data("fixture".utf8)
+        _ = try write(root, ".lmstudio/models/local.gguf", data)
+        _ = try write(root, ".lmstudio/models/ignore.txt", data)
+        _ = try write(root, "Library/Containers/com.apple.mail/Data/Library/Mail Downloads/file.PDF", data)
+        _ = try write(root, "Library/Caches/shared/file", data)
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.fixture.plugin", "CFBundleShortVersionString": "2.0"], format: .binary, options: 0)
+        _ = try write(root, "Library/Audio/Plug-Ins/Components/Test.component/Contents/Info.plist", info)
+        let model = try await Scanner().scan(.aiModels, root: root)
+        XCTAssertEqual(model.findings.count, 1)
+        XCTAssertTrue(model.findings[0].category.contains("gguf"))
+        let attachment = try await Scanner().scan(.mailAttachments, root: root)
+        XCTAssertEqual(attachment.findings.first?.category, "Mail download: pdf")
+        let cache = try await Scanner().scan(.systemCaches, root: root)
+        XCTAssertEqual(cache.findings.count, 1)
+        let plugin = try await Scanner().scan(.plugins, root: root)
+        XCTAssertTrue(try XCTUnwrap(plugin.findings.first).reason.contains("org.fixture.plugin • 2.0"))
+        for report in [model, attachment, cache, plugin] {
+            XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        }
+    }
+
+    func testApplicationUsageIncludesExplicitUnknownState() async throws {
+        let root = try fixture()
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.fixture.app", "CFBundleShortVersionString": "1.0"], format: .binary, options: 0)
+        _ = try write(root, "Fixture.app/Contents/Info.plist", info)
+        let report = try await Scanner().scan(.applicationUsage, root: root)
+        let finding = try XCTUnwrap(report.findings.first)
+        XCTAssertEqual(report.findings.count, 1)
+        XCTAssertTrue(finding.reason.contains("Last observed use:"))
+        XCTAssertFalse(finding.recoverable)
+    }
+
+    func testDocumentVersionsPreserveDocumentAndRejectFolders() async throws {
+        let root = try fixture()
+        let data = Data("fixture".utf8)
+        let document = try write(root, "document.txt", data)
+        let report = try await Scanner().scan(.documentVersions, root: document)
+        XCTAssertEqual(report.kind, .documentVersions)
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertEqual(try Data(contentsOf: document), data)
+        do { _ = try await Scanner().scan(.documentVersions, root: root); XCTFail("Folder accepted") }
+        catch { XCTAssertTrue(error is CareError) }
+    }
+
+    func testDocumentVersionReadsAnActualSavedRevision() async throws {
+        let root = try fixture()
+        let document = try write(root, "document.txt", Data("current".utf8))
+        let previous = try write(root, "previous.txt", Data("previous".utf8))
+        let version = try NSFileVersion.addOfItem(at: document, withContentsOf: previous, options: [])
+        defer { try? version.remove() }
+        let report = try await Scanner().scan(.documentVersions, root: document)
+        XCTAssertFalse(report.findings.isEmpty)
+        XCTAssertTrue(try report.findings.contains { try Data(contentsOf: URL(fileURLWithPath: $0.path)) == Data("previous".utf8) })
+        XCTAssertEqual(try Data(contentsOf: document), Data("current".utf8))
+    }
+
+    func testSnapshotParsingDeduplicatesNamesAndIgnoresHeader() {
+        let name = "com.apple.TimeMachine.2026-12-05-120000.local"
+        XCTAssertEqual(SnapshotInventory.parse("Snapshots for disk /:\n\(name)\n\(name)\n"), [name])
+        XCTAssertEqual(SnapshotInventory.parse("Snapshots for disk /:"), [])
+    }
+}

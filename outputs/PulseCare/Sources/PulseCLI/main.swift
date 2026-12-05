@@ -12,7 +12,7 @@ import Darwin
             case "features": try emit(FeatureCatalog.all)
             case "scan":
                 guard args.count >= 4, let kind = ScanKind(rawValue: args[1]), args[2] == "--root" else { throw CLIError.usage }
-                let root = URL(fileURLWithPath: args[3], isDirectory: true)
+                let root = URL(fileURLWithPath: args[3])
                 guard FileManager.default.fileExists(atPath: root.path) else { throw CLIError.missing }
                 let report = try await Scanner().scan(kind, root: root)
                 try emit(report)
