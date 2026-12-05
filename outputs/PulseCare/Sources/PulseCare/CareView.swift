@@ -166,12 +166,15 @@ struct CareView: View {
     }
     private func localMail(_ report: LocalMailReport) -> some View {
         let feature = model.feature.id
-        let messages = report.messages(for: feature)
+        let messages = report.messages(for: feature).filter {
+            model.query.isEmpty || ($0.sender + " " + $0.subject + " " + $0.mailbox).localizedCaseInsensitiveContains(model.query)
+        }
         let grouped = feature == "email.senders"
         let sections = Dictionary(grouping: messages) { message in
             grouped ? (message.sender.isEmpty ? "Unknown sender" : message.sender.lowercased()) : ""
         }
         return VStack(alignment: .leading, spacing: 10) {
+            TextField("Search local sender, subject or mailbox", text: $model.query).textFieldStyle(.roundedBorder)
             Text("\(messages.count) local messages • \(report.databaseCount) Mail indexes").font(.headline)
             Text("Read-only index view. Newsletter matching is a heuristic. PulseCare does not delete, archive, send, unsubscribe or alter mailbox state.").font(.caption).foregroundStyle(.secondary)
             List {

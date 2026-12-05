@@ -72,6 +72,17 @@ import PulseCore
         XCTAssertEqual(try Data(contentsOf:b),Data("same".utf8))
         XCTAssertTrue(model.recoveryEntries.isEmpty)
     }
+    func testMailReviewTabsKeepTheLoadedIndex() throws {
+        let (home, vault, preferences) = try fixture()
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.email)
+        model.localMail = LocalMailReport(messages: [], databaseCount: 2, warnings: [])
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "email.drafts" }))
+        XCTAssertEqual(model.localMail?.databaseCount, 2)
+        model.navigate(.clutter)
+        XCTAssertNil(model.localMail)
+    }
+
     func testSpaceMapMovesAndRestoresSelectedFile() async throws {
         let (home, vault, preferences) = try fixture()
         let file = home.appendingPathComponent("fixture.txt")

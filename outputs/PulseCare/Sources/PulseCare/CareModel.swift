@@ -45,7 +45,8 @@ import PulseCore
     func choose(_ f: Feature) {
         guard !busy || isScanning else { return }
         cancel(); feature = f; report = nil; selection = []; message = ""
-        localMail = nil; localCloud = []
+        if f.module != .email { localMail = nil }
+        if f.module != .cloud { localCloud = [] }
         if f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
         else if f.scan == .languages || f.scan == .universalBinaries { root = URL(fileURLWithPath: "/Applications") }
         else if f.module == .cleanup { root = home }

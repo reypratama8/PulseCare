@@ -15,6 +15,12 @@ public struct LocalMailMessage: Codable, Sendable, Identifiable {
 }
 
 public struct LocalMailReport: Codable, Sendable {
+    public init(messages: [LocalMailMessage], databaseCount: Int, warnings: [String]) {
+        self.messages = messages
+        self.databaseCount = databaseCount
+        self.warnings = warnings
+    }
+
     public func messages(for feature: String) -> [LocalMailMessage] {
         messages.filter { message in
             let label = message.mailbox.removingPercentEncoding ?? message.mailbox
