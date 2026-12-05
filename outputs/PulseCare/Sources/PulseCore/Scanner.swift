@@ -197,10 +197,7 @@ public actor Scanner {
                             let handle = try Self.openVerified(s); defer { try? handle.close() }
                             let data = try handle.read(upToCount: 1_048_577) ?? Data(); try Self.verify(handle, s)
                             guard data.count == s.bytes, let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { skipped += 1; return }
-                            var schedule: String?
-                            if let interval = plist["StartInterval"] { schedule = "StartInterval: \(interval) seconds" }
-                            if let calendar = plist["StartCalendarInterval"] { schedule = "StartCalendarInterval: \(String(describing: calendar))" }
-                            guard let schedule else { return }
+                            guard let schedule = Self.launchdScheduleDescription(plist) else { return }
                             let label = plist["Label"] as? String ?? url.deletingPathExtension().lastPathComponent
                             add(s, "Scheduled launchd job", "\(label) • \(schedule). Inventory only; launchd controls execution.", recoverable: false)
                         case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
@@ -433,6 +430,33 @@ public actor Scanner {
 
     static func validBundleIdentifier(_ value: String) -> Bool {
         value.count <= 255 && value.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$"#, options: .regularExpression) != nil
+    }
+
+    static func launchdScheduleDescription(_ plist: [String: Any]) -> String? {
+        if let number = plist["StartInterval"] as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite,
+           number.doubleValue > 0, number.doubleValue.rounded() == number.doubleValue {
+            return "StartInterval: \(number.intValue) seconds"
+        }
+        let allowed: [String: ClosedRange<Int>] = ["Minute": 0...59, "Hour": 0...23, "Day": 1...31, "Weekday": 0...7, "Month": 1...12]
+        func describe(_ value: Any) -> String? {
+            guard let fields = value as? [String: Any], !fields.isEmpty,
+                  fields.allSatisfy({ key, raw in
+                      guard let range = allowed[key], let number = raw as? NSNumber,
+                            CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite,
+                            number.doubleValue.rounded() == number.doubleValue else { return false }
+                      return range.contains(number.intValue)
+                  }) else { return nil }
+            return fields.keys.sorted().compactMap { key in
+                (fields[key] as? NSNumber).map { "\(key)=\($0.intValue)" }
+            }.joined(separator: ", ")
+        }
+        if let one = plist["StartCalendarInterval"], let text = describe(one) { return "StartCalendarInterval: \(text)" }
+        if let list = plist["StartCalendarInterval"] as? [Any], !list.isEmpty {
+            let entries = list.compactMap(describe)
+            if entries.count == list.count { return "StartCalendarInterval: [\(entries.joined(separator: "; "))]" }
+        }
+        return nil
     }
 
     static func targets(_ kind: ScanKind, root: URL) -> [(URL, String)] {

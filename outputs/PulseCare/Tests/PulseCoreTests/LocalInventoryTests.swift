@@ -67,11 +67,16 @@ final class LocalInventoryTests: XCTestCase {
         try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
         let scheduled = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.fixture.periodic", "StartInterval": 3600, "ProgramArguments": ["/usr/bin/true"]], format: .xml, options: 0)
         let unscheduled = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.fixture.on-demand", "ProgramArguments": ["/usr/bin/true"]], format: .xml, options: 0)
+        let calendar = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.fixture.calendar", "StartCalendarInterval": ["Hour": 2, "Minute": 30]], format: .xml, options: 0)
+        let malformed = try PropertyListSerialization.data(fromPropertyList: ["Label": "org.fixture.bad", "StartInterval": "often"], format: .xml, options: 0)
         try scheduled.write(to: jobs.appendingPathComponent("scheduled.plist"))
         try unscheduled.write(to: jobs.appendingPathComponent("on-demand.plist"))
+        try calendar.write(to: jobs.appendingPathComponent("calendar.plist"))
+        try malformed.write(to: jobs.appendingPathComponent("malformed.plist"))
         let report = try await Scanner().scan(.periodicJobs, root: root)
-        XCTAssertEqual(report.findings.count, 1)
-        XCTAssertTrue(try XCTUnwrap(report.findings.first).reason.contains("3600 seconds"))
+        XCTAssertEqual(report.findings.count, 2)
+        XCTAssertTrue(report.findings.contains { $0.reason.contains("3600 seconds") })
+        XCTAssertTrue(report.findings.contains { $0.reason.contains("Hour=2, Minute=30") })
         XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
     }
 
