@@ -42,8 +42,22 @@ final class LocalServicesTests: XCTestCase {
         let provider = try XCTUnwrap(report.first { $0.name == "Dropbox-test" })
         XCTAssertEqual(provider.visibleItems, 1)
         XCTAssertEqual(provider.localBytes, 5)
+        XCTAssertFalse(provider.partial)
         XCTAssertTrue(provider.note.contains("Remote sync state"))
         XCTAssertFalse(provider.note.localizedCaseInsensitiveContains("verified"))
         XCTAssertTrue(FeatureCatalog.all.first { $0.id == "cloud.remote" }?.detail.contains("Remote inventory") == true)
+    }
+
+    func testCloudDiscoveryUsesOneSharedFileBudgetAndReportsPartialCoverage() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = home.appendingPathComponent("Library/CloudStorage/Provider", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        for n in 0..<4 { try Data([UInt8(n)]).write(to: storage.appendingPathComponent("\(n).txt")) }
+        defer { try? FileManager.default.removeItem(at: home) }
+        let report = LocalServices.discoverCloud(home: home, maxFiles: 2)
+        let provider = try XCTUnwrap(report.first { $0.name == "Provider" })
+        XCTAssertEqual(provider.visibleItems, 2)
+        XCTAssertTrue(provider.partial)
+        XCTAssertTrue(provider.note.contains("Counts are partial"))
     }
 }

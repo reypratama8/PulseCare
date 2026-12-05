@@ -29,7 +29,7 @@ import PulseCore
         self.preferences = preferences
         self.favorites = Set(preferences.stringArray(forKey: "favorites") ?? [])
     }
-    private var worker: Task<ScanReport, Error>?
+    private var worker: Task<Void, Never>?
     private var generation = UUID()
     var isScanning: Bool { worker != nil }
     var features: [Feature] { FeatureCatalog.all.filter { $0.module == module } }
@@ -87,16 +87,16 @@ import PulseCore
         }
         let includeBundle = feature.id == "applications.uninstall"
         let smartReview = feature.id == "smart.quick"
-        let task = Task.detached(priority: .utility) {
-            if smartReview { return try await Scanner().smartReview(root: root) }
-            if kind == .appLeftovers { return try await Scanner().applicationLeftovers(applications: root, home: home) }
-            if kind == .appResources { return try await Scanner().applicationResources(app: root, home: home, includeBundle: includeBundle) }
-            return try await Scanner().scan(kind, root: root, targetCategories:categories)
-        }
-        worker = task
-        Task {
-            do { let value = try await task.value; if generation == id { report = value } }
-            catch is CancellationError { if generation == id { message = "Scan cancelled. No files were changed." } }
+        worker = Task {
+            do {
+                let value = try await Task.detached(priority: .utility) {
+                    if smartReview { return try await Scanner().smartReview(root: root) }
+                    if kind == .appLeftovers { return try await Scanner().applicationLeftovers(applications: root, home: home) }
+                    if kind == .appResources { return try await Scanner().applicationResources(app: root, home: home, includeBundle: includeBundle) }
+                    return try await Scanner().scan(kind, root: root, targetCategories:categories)
+                }.value
+                if generation == id { report = value }
+            } catch is CancellationError { if generation == id { message = "Scan cancelled. No files were changed." } }
             catch { if generation == id { message = error.localizedDescription } }
             if generation == id { busy = false; worker = nil }
         }
@@ -180,22 +180,24 @@ import PulseCore
     }
     func inspectLocalMail() {
         guard !busy else { return }; busy = true; message = "Reading the local Apple Mail index…"
-        let home = home
-        Task {
+        let home = home, id = UUID(); generation = id
+        worker = Task {
             let result = await Task.detached(priority: .utility) { Result { try LocalServices.inspectMail(home: home) } }.value
+            guard generation == id else { return }
             switch result {
             case .success(let report): self.localMail = report; self.message = report.warnings.joined(separator: "\n")
             case .failure(let error): self.message = error.localizedDescription
             }
-            self.busy = false
+            self.busy = false; self.worker = nil
         }
     }
     func inspectLocalCloud() {
         guard !busy else { return }; busy = true; message = "Inspecting local cloud folders…"
-        let home = home
-        Task {
-            let result = await Task.detached(priority: .utility) { LocalServices.discoverCloud(home: home) }.value
-            self.localCloud = result; self.busy = false
+        let home = home, id = UUID(); generation = id
+        worker = Task {
+            let result = await Task.detached(priority: .utility) { LocalServices.discoverCloud(home: home, isCancelled: { Task.isCancelled }) }.value
+            guard generation == id else { return }
+            self.localCloud = result; self.busy = false; self.worker = nil
         }
     }
     func run(_ action: MaintenanceAction) {

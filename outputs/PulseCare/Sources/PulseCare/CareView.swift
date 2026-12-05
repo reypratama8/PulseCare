@@ -167,6 +167,7 @@ struct CareView: View {
             Text(model.feature.scan == nil ? model.feature.detail : "Choose a folder and scan. Nothing is preselected or removed automatically.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
             if model.feature.status == .systemManaged { Button("Open System Controls") { model.openControls() } }
             if model.feature.status == .integrationRequired { Text("This capability is not implemented. See docs/features.json for the coverage ledger.").font(.caption).foregroundStyle(.secondary) }
+            if !model.message.isEmpty { Text(model.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(30)
     }
     private func localMail(_ report: LocalMailReport) -> some View {

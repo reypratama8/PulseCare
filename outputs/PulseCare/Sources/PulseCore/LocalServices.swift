@@ -47,6 +47,7 @@ public struct LocalCloudProvider: Codable, Sendable, Identifiable {
     public let visibleItems: Int
     public let localBytes: Int64
     public let note: String
+    public let partial: Bool
 }
 
 public enum LocalServices {
@@ -118,7 +119,8 @@ public enum LocalServices {
         return LocalMailReport(messages: messages, databaseCount: databases.count, warnings: warnings)
     }
 
-    public static func discoverCloud(home: URL = FileManager.default.homeDirectoryForCurrentUser, maxFiles: Int = 100_000) -> [LocalCloudProvider] {
+    public static func discoverCloud(home: URL = FileManager.default.homeDirectoryForCurrentUser, maxFiles: Int = 100_000, maxSeconds: Double = 30, isCancelled: () -> Bool = { Task.isCancelled }) -> [LocalCloudProvider] {
+        let maxFiles = max(1, maxFiles), maxSeconds = max(0.1, maxSeconds), started = Date()
         let roots: [(String, URL, String)] = [
             ("iCloud Drive", home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true), "Local metadata only. Placeholder download state and remote sync completion are not inferred."),
             ("File Provider storage", home.appendingPathComponent("Library/CloudStorage", isDirectory: true), "Inspects provider roots such as Dropbox, Google Drive and OneDrive when present; no provider APIs or network requests."),
@@ -133,16 +135,21 @@ public enum LocalServices {
             }
             return children.isEmpty ? [(name, url, note)] : children
         }
+        var remaining = maxFiles
         return discovered.map { name, url, note in
-            var count = 0, bytes: Int64 = 0
+            var count = 0, bytes: Int64 = 0, partial = false
+            guard !isCancelled(), remaining > 0, Date().timeIntervalSince(started) < maxSeconds else {
+                return LocalCloudProvider(name: name, path: url.path, exists: FileManager.default.fileExists(atPath: url.path), visibleItems: 0, localBytes: 0, note: note + " Scan stopped or budget exhausted before this provider was counted.", partial: true)
+            }
             if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
-                while count < maxFiles, let item = e.nextObject() as? URL {
+                while !isCancelled(), remaining > 0, Date().timeIntervalSince(started) < maxSeconds, let item = e.nextObject() as? URL {
                     let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
                     guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
-                    count += 1; bytes += Int64(values?.fileSize ?? 0)
+                    count += 1; remaining -= 1; bytes += Int64(values?.fileSize ?? 0)
                 }
+                partial = isCancelled() || remaining == 0 || Date().timeIntervalSince(started) >= maxSeconds
             }
-            return LocalCloudProvider(name: name, path: url.path, exists: FileManager.default.fileExists(atPath: url.path), visibleItems: count, localBytes: bytes, note: note)
+            return LocalCloudProvider(name: name, path: url.path, exists: FileManager.default.fileExists(atPath: url.path), visibleItems: count, localBytes: bytes, note: note + (partial ? (isCancelled() ? " Counts are partial because the scan was cancelled." : " Counts are partial because the shared scan budget was reached.") : ""), partial: partial)
         }
     }
 

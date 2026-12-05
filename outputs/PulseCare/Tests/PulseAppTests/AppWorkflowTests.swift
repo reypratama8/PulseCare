@@ -298,6 +298,16 @@ import PulseCore
         model.recoverSelected();XCTAssertFalse(model.busy)
         XCTAssertTrue(FileManager.default.fileExists(atPath:cloud.path))
     }
+    func testCloudInspectionIsCancelledAndCannotPublishAfterNavigation() async throws {
+        let (root,vault,preferences) = try fixture()
+        let storage = root.appendingPathComponent("Library/CloudStorage/Provider", isDirectory: true)
+        try FileManager.default.createDirectory(at:storage,withIntermediateDirectories:true)
+        for n in 0..<300 { try Data([UInt8(n % 255)]).write(to:storage.appendingPathComponent("\(n).txt")) }
+        let model = CareModel(home:root,recoveryDirectory:vault,preferences:preferences)
+        model.navigate(.cloud);model.inspectLocalCloud();model.navigate(.space)
+        try await Task.sleep(nanoseconds:100_000_000)
+        XCTAssertFalse(model.busy);XCTAssertTrue(model.localCloud.isEmpty);XCTAssertEqual(model.module,.space)
+    }
     func testDiskDrillDownUsesTheNewRoot() async throws {
         let (root,vault,preferences) = try fixture()
         let folder = root.appendingPathComponent("folder")
