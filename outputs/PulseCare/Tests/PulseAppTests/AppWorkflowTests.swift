@@ -130,6 +130,12 @@ import PulseCore
         XCTAssertTrue(feature.detail.contains("no model or network connection"))
         XCTAssertTrue(FeatureCatalog.all.contains { ($0.title + " " + $0.detail).localizedCaseInsensitiveContains("duplicates") })
     }
+    func testVoiceSearchRequiresOnDeviceRecognitionAndExplicitPermissions() throws {
+        let feature = try XCTUnwrap(FeatureCatalog.all.first { $0.id == "assistant.voice" })
+        XCTAssertEqual(feature.status, .partial)
+        XCTAssertTrue(feature.detail.contains("only when the current language supports offline operation"))
+        XCTAssertTrue(feature.detail.contains("permission are requested only after you press the button"))
+    }
 
     func testMailReviewTabsKeepTheLoadedIndex() throws {
         let (home, vault, preferences) = try fixture()

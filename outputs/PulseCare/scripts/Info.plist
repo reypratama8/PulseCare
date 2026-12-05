@@ -14,4 +14,6 @@
 <key>NSDownloadsFolderUsageDescription</key><string>Inspect files you choose for storage review.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Inspect files you choose for storage review.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Inspect files you choose for storage review.</string>
+<key>NSMicrophoneUsageDescription</key><string>Capture short voice queries so you can search PulseCare tools on this Mac. Audio is not stored and is not sent to a network service.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe a short voice query on this Mac and search PulseCare tools. PulseCare requires on-device recognition and does not send audio over the network.</string>
 </dict></plist>

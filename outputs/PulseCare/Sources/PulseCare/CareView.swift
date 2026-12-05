@@ -6,6 +6,7 @@ private let careAccent = Color(red: 0.03, green: 0.43, blue: 0.37)
 
 struct CareView: View {
     @ObservedObject var model: CareModel
+    @StateObject private var voice = LocalVoiceAssistant()
     @State private var confirmRecovery = false
     @State private var maintenance: MaintenanceAction?
     @State private var reviewCategory: String?
@@ -314,11 +315,20 @@ struct CareView: View {
     private var assistant: some View {
         VStack(alignment: .leading, spacing: 16) {
             TextField("Find a task: duplicates, DNS, downloads…", text: $model.query).textFieldStyle(.roundedBorder)
+            HStack(spacing: 12) {
+                Button(voice.isRecording ? "Stop Voice Search" : "Speak Search Query", systemImage: voice.isRecording ? "stop.fill" : "mic") {
+                    if voice.isRecording { voice.stop() } else { voice.start() }
+                }
+                .disabled(model.busy || voice.isStarting)
+                Text(voice.status).font(.caption).foregroundStyle(.secondary)
+            }
             Text("Local task search. No model, cloud service or conversation history is used.").font(.caption).foregroundStyle(.secondary)
             List(FeatureCatalog.all.filter { !model.query.isEmpty && ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(model.query) }) { f in
                 Button { model.navigate(f.module); model.choose(f) } label: { VStack(alignment: .leading, spacing: 5) { Text(f.title).font(.headline); Text("\(f.module.title) • \(status(f.status))").font(.caption).foregroundStyle(.secondary) } }.buttonStyle(.plain).padding(.vertical, 5)
             }
         }.padding(26)
+            .onChange(of: voice.transcript) { transcript in if !transcript.isEmpty { model.query = transcript } }
+            .onDisappear { voice.stop(cancel: true) }
     }
     private var toolbox: some View {
         VStack(alignment: .leading, spacing: 20) {
