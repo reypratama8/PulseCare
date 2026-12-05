@@ -1,0 +1,8 @@
+.DS_Store
+work/
+outputs/*.zip
+outputs/NativeUIValidation/
+outputs/PulseCare/dist/
+**/.build/
+**/.build-tests/
+**/.swiftpm/

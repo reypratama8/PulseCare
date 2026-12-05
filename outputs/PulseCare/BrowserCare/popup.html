@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PulseCare Browser Care</title><link rel="stylesheet" href="popup.css"></head>
+<body><header><h1>Browser Care</h1><p>Review tabs. Keep what matters.</p></header>
+<main><label for="search">Find a tab</label><input id="search" type="search" placeholder="Search title or URL">
+<label class="filter"><input id="duplicates" type="checkbox"> Show exact duplicate URLs</label>
+<p class="note">Discard releases a background tab's resources; it reloads when opened. Active and pinned tabs cannot be discarded here. CPU and memory per tab are unavailable.</p>
+<p id="status" role="status" aria-live="polite"></p><ul id="tabs"></ul>
+<footer><button id="refresh">Refresh</button><button id="discard">Discard selected</button><button id="close">Close selected…</button></footer></main>
+<script type="module" src="popup.mjs"></script></body></html>

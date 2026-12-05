@@ -1,0 +1,47 @@
+import XCTest
+import CSQLite
+@testable import PulseCore
+
+final class LocalServicesTests: XCTestCase {
+    func testMailIndexReaderIsReadOnlyAndExtractsHeaderHints() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let index = home.appendingPathComponent("Library/Mail/V10/MailData/Envelope Index")
+        try FileManager.default.createDirectory(at: index.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(index.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db); try? FileManager.default.removeItem(at: home) }
+        let schema = """
+        CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, addressData TEXT);
+        CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+        CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, sender INTEGER, subject INTEGER, mailbox TEXT, date_received REAL);
+        CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, message_id INTEGER);
+        INSERT INTO addresses VALUES (1, 'digest@example.test');
+        INSERT INTO subjects VALUES (1, 'Weekly newsletter — unsubscribe');
+        INSERT INTO messages VALUES (7, 1, 1, 'INBOX', 800000000);
+        INSERT INTO attachments VALUES (1, 7);
+        """
+        XCTAssertEqual(sqlite3_exec(db, schema, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db); db = nil
+        let before = try Data(contentsOf: index)
+        let report = try LocalServices.inspectMail(home: home)
+        XCTAssertEqual(report.messages.count, 1)
+        XCTAssertEqual(report.messages[0].sender, "digest@example.test")
+        XCTAssertEqual(report.messages[0].attachmentCount, 1)
+        XCTAssertTrue(report.messages[0].newsletterHint)
+        XCTAssertEqual(try Data(contentsOf: index), before)
+    }
+
+    func testCloudDiscoveryReportsOnlyLocalFileProviderContent() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = home.appendingPathComponent("Library/CloudStorage/Dropbox-test", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("local".utf8).write(to: root.appendingPathComponent("fixture.txt"))
+        defer { try? FileManager.default.removeItem(at: home) }
+        let report = LocalServices.discoverCloud(home: home)
+        let provider = try XCTUnwrap(report.first { $0.name == "Dropbox-test" })
+        XCTAssertEqual(provider.visibleItems, 1)
+        XCTAssertEqual(provider.localBytes, 5)
+        XCTAssertTrue(provider.note.contains("Remote sync state"))
+        XCTAssertFalse(provider.note.localizedCaseInsensitiveContains("verified"))
+    }
+}

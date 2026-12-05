@@ -1,0 +1,323 @@
+import Foundation
+import CryptoKit
+import ImageIO
+import CoreGraphics
+import Darwin
+
+public actor Scanner {
+    public init() {}
+    public func smartReview(root: URL) async throws -> ScanReport {
+        let cleanup = try await scan(.cleanup, root: root)
+        let startup = try await scan(.startup, root: root)
+        return ScanReport(
+            kind: .cleanup, root: cleanup.root,
+            findings: cleanup.findings + startup.findings,
+            examined: cleanup.examined + startup.examined,
+            skipped: cleanup.skipped + startup.skipped,
+            elapsed: cleanup.elapsed + startup.elapsed,
+            partial: cleanup.partial || startup.partial,
+            warnings: cleanup.warnings + startup.warnings + [
+                "Startup entries are for review. Malware scanning and update discovery are unavailable."
+            ],
+            totalLogicalBytes: cleanup.totalLogicalBytes + startup.totalLogicalBytes,
+            totalAllocatedBytes: cleanup.totalAllocatedBytes + startup.totalAllocatedBytes
+        )
+    }
+
+    public func scan(_ kind: ScanKind, root: URL, limits: ScanLimits = ScanLimits(), targetCategories: Set<String>? = nil) async throws -> ScanReport {
+        if kind == .appResources { return try await applicationResources(app: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
+        try Task.checkCancellation()
+        let root = URL(fileURLWithPath: try canonicalPath(root.path))
+        guard try FileSnapshot.capture(root).directory else { throw CareError.unsafePath }
+        let started = Date(), fm = FileManager.default
+        var findings: [Finding] = [], warnings: [String] = [], files: [FileSnapshot] = []
+        var examined = 0, skipped = 0, logical: Int64 = 0, allocated: Int64 = 0, partial = false
+        var seen = Set<String>()
+        var spaceStats: [String: (logical: Int64, allocated: Int64)] = [:]
+        func warn(_ message: String) { if warnings.count < 20 { warnings.append(message) } }
+        func add(_ snapshot: FileSnapshot, _ category: String, _ reason: String, recoverable: Bool = true, group: String? = nil) {
+            guard findings.count < limits.maxResults else { partial = true; return }
+            findings.append(Finding(snapshot: snapshot, category: category, reason: reason, recoverable: recoverable, group: group))
+        }
+        let targets = Self.targets(kind, root: root).filter { targetCategories?.contains($0.1) ?? true }
+        for (target, category) in targets {
+            try Task.checkCancellation()
+            guard fm.fileExists(atPath: target.path) else { continue }
+            let targetPath = try canonicalPath(target.path)
+            guard targetPath == root.path || RecoveryStore.contains(targetPath, root: root.path) else {
+                skipped += 1; warn("Excluded a target outside the selected root: \(target.path)"); continue
+            }
+            guard let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .isRegularFileKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .fileAllocatedSizeKey, .contentAccessDateKey], options: kind == .space ? [] : [.skipsPackageDescendants], errorHandler: { url, error in
+                skipped += 1; warn("\(url.path): \(error.localizedDescription)"); return true
+            }) else { skipped += 1; warn("Cannot enumerate \(target.path)"); continue }
+            while let url = autoreleasepool(invoking: { enumerator.nextObject() as? URL }) {
+                try Task.checkCancellation()
+                if examined >= limits.maxFiles || Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break }
+                examined += 1
+                if examined % 512 == 0 { await Task.yield() }
+                try autoreleasepool {
+                    do {
+                        let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .contentAccessDateKey])
+                        if values.isSymbolicLink == true { enumerator.skipDescendants(); skipped += 1; return }
+                        if url.path.contains("/PulseCare/Recovery") || [".git", ".build", "node_modules", ".Trash"].contains(url.lastPathComponent) && kind != .trash {
+                            enumerator.skipDescendants(); skipped += 1; return
+                        }
+                        let s = try FileSnapshot.capture(url)
+                        guard RecoveryStore.contains(s.path, root: targetPath) else { skipped += 1; return }
+                        if !seen.insert("\(s.device):\(s.inode)").inserted { skipped += 1; return }
+                        if kind == .applications, url.pathExtension == "app", s.directory {
+                            enumerator.skipDescendants()
+                            let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any] ?? [:]
+                            let id = info["CFBundleIdentifier"] as? String ?? "Unknown bundle ID"
+                            let version = info["CFBundleShortVersionString"] as? String ?? "Unknown version"
+                            add(s, "Application", "\(id) • \(version). Bundle size is directory metadata, not recursive storage. Related files require a separate explicit folder scan.", recoverable: !id.hasPrefix("com.apple."))
+                            return
+                        }
+                        if kind == .plugins, s.directory, ["component", "vst", "vst3", "aaxplugin", "bundle"].contains(url.pathExtension.lowercased()) {
+                            enumerator.skipDescendants()
+                            add(s, "Audio plugin", "Plugin bundle inventory. Review in Finder or the owning audio application.", recoverable: false)
+                            return
+                        }
+                        if s.directory {
+                            if values.isPackage == true && kind != .space { skipped += 1 }
+                            if kind == .startup { enumerator.skipDescendants() }
+                            return
+                        }
+                        let cloudOnly = values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current
+                        if cloudOnly || s.dataless { skipped += 1; return }
+                        logical += s.bytes; allocated += s.allocated
+                        switch kind {
+                        case .duplicates: if s.bytes > 0 { files.append(s) }
+                        case .similarImages:
+                            if ["jpg", "jpeg", "png", "heic", "tiff", "webp"].contains(url.pathExtension.lowercased()), s.bytes <= 50 * 1024 * 1024 { files.append(s) }
+                        case .cleanup:
+                            if Date().timeIntervalSince1970 - Double(s.modifiedSeconds) >= 7 * 86400 {
+                                add(s, category, "Generated file older than seven days. Quit the owning application before removal; age alone does not prove it is unused.")
+                            }
+                        case .largeFiles: if s.bytes >= limits.largeBytes { add(s, "Large files", "Size exceeds the review threshold. Personal file; no automatic selection.") }
+                        case .oldFiles:
+                            if let accessed = values.contentAccessDate, Date().timeIntervalSince(accessed) > 180 * 86400 {
+                                add(s, "Old files", "Access date exceeds 180 days. Access timestamps may be unreliable.")
+                            }
+                        case .space:
+                            let relative = s.path.dropFirst(root.path == "/" ? 1 : root.path.count + 1)
+                            if let child = relative.split(separator: "/").first {
+                                let path = root.appendingPathComponent(String(child)).path
+                                let old = spaceStats[path] ?? (0, 0)
+                                spaceStats[path] = (old.logical + s.bytes, old.allocated + s.allocated)
+                            }
+                        case .installers:
+                            if ["dmg", "pkg", "iso", "zip"].contains(url.pathExtension.lowercased()) { add(s, "Installers", "Downloaded installer or archive. Review contents before removal.") }
+                        case .preferences:
+                            guard url.pathExtension.lowercased() == "plist" else { return }
+                            let byteLimit = 1_048_576
+                            guard s.bytes <= Int64(byteLimit) else {
+                                skipped += 1
+                                warn("Skipped a preference file larger than 1 MiB.")
+                                return
+                            }
+                            let handle = try Self.openVerified(s)
+                            defer { try? handle.close() }
+                            let data = try handle.read(upToCount: byteLimit + 1) ?? Data()
+                            try Self.verify(handle, s)
+                            guard data.count == s.bytes else { throw CareError.changed }
+                            do {
+                                _ = try PropertyListSerialization.propertyList(from: data, format: nil)
+                            } catch {
+                                add(s, "Malformed preference file", "Could not parse this file as a property list. Review it before attempting any repair.", recoverable: false)
+                            }
+                        case .startup:
+                            guard url.pathExtension == "plist" else { return }
+                            guard s.bytes <= 1_048_576 else { skipped += 1; return }
+                            let handle = try Self.openVerified(s); defer { try? handle.close() }
+                            let data = try handle.read(upToCount: 1_048_576) ?? Data(); try Self.verify(handle, s)
+                            guard data.count <= 1_048_576, let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { skipped += 1; return }
+                            let program = plist["Program"] as? String ?? (plist["ProgramArguments"] as? [String])?.first
+                            let label = plist["Label"] as? String ?? url.lastPathComponent
+                            let missing = program?.hasPrefix("/") == true && !fm.fileExists(atPath: program!)
+                            add(s, missing ? "Broken startup entry" : "Startup entry", "\(label) • \(program ?? "Executable not declared"). \(missing ? "Declared executable is missing." : "Manage enable/disable through System Settings.")", recoverable: false)
+                        case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
+                        case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
+                        case .aiModels, .mailAttachments, .backups, .trash, .plugins:
+                            add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
+                        case .downloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
+                        case .security: break
+                        case .applications, .appResources: break
+                        }
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { skipped += 1; warn("\(url.path): \(error.localizedDescription)") }
+                }
+            }
+            if partial { break }
+        }
+        if kind == .space {
+            for (path, size) in spaceStats.sorted(by: { $0.value.logical > $1.value.logical }).prefix(limits.maxResults) {
+                if let snapshot = try? FileSnapshot.capture(URL(fileURLWithPath: path)) {
+                    findings.append(Finding(snapshot: snapshot, category: "Disk usage", reason: "\(displayBytes(size.logical)) logical • \(displayBytes(size.allocated)) allocated. Cloud placeholders and symlinks are excluded.", recoverable: !snapshot.directory && !snapshot.dataless, measuredBytes: size.logical, measuredAllocated: size.allocated))
+                }
+            }
+            if spaceStats.count > limits.maxResults { partial = true }
+        }
+        if kind == .duplicates {
+            let sizeGroups = Dictionary(grouping: files, by: \.bytes).values.filter { $0.count > 1 }
+            for candidates in sizeGroups {
+                var hashes: [String: [FileSnapshot]] = [:]
+                for s in candidates.sorted(by: { $0.path < $1.path }) {
+                    try Task.checkCancellation()
+                    if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break }
+                    do {
+                        let hash = try Self.digest(s, deadline: started.addingTimeInterval(limits.maxSeconds))
+                        if let original = hashes[hash]?.first, try Self.equal(original, s, deadline: started.addingTimeInterval(limits.maxSeconds)) {
+                            add(s, "Exact duplicate", "SHA-256 and byte comparison match. Keep: \(original.path)", group: hash)
+                        } else { hashes[hash, default: []].append(s) }
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { skipped += 1; if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true }; warn(error.localizedDescription) }
+                }
+                if partial { break }
+            }
+        }
+        if kind == .similarImages {
+            var hashes: [(FileSnapshot, UInt64)] = []
+            for s in files.prefix(1000) {
+                try Task.checkCancellation()
+                if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break }
+                if let hash = Self.imageHash(s) {
+                    if let match = hashes.first(where: { ($0.1 ^ hash).nonzeroBitCount <= 5 }) {
+                        add(s, "Similar image", "Perceptual similarity suggestion; compare visually with \(match.0.path).", recoverable: false, group: match.0.path)
+                    } else { hashes.append((s, hash)) }
+                } else { skipped += 1 }
+            }
+            if files.count > 1000 { partial = true; warn("Similar-image analysis is limited to 1,000 images per scan.") }
+        }
+        if kind == .security { warn("No malware engine is configured. No security verdict is available. Use macOS security controls or install an independently licensed engine.") }
+        if partial { warn("A time, file, image or result budget was reached. Results are partial; choose a narrower folder.") }
+        if skipped > 0 { warn("Some entries were excluded or unreadable. Excluded packages, cloud placeholders and symlinks are not evidence of empty storage.") }
+        return ScanReport(kind: kind, root: root.path, findings: findings.sorted { $0.bytes > $1.bytes }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: logical, totalAllocatedBytes: allocated)
+    }
+
+    public func applicationResources(app: URL, home: URL, limits: ScanLimits = ScanLimits(), includeBundle: Bool = false) async throws -> ScanReport {
+        try Task.checkCancellation()
+        let started = Date(), home = URL(fileURLWithPath: try canonicalPath(home.path))
+        guard app.pathExtension == "app" else { throw CareError.unsafePath }
+        let info = try FileSnapshot.capture(app.appendingPathComponent("Contents/Info.plist"))
+        guard info.bytes <= 65_536 else { throw CareError.unsafePath }
+        let handle = try Self.openVerified(info); defer { try? handle.close() }
+        let data = try handle.read(upToCount: 65_536) ?? Data(); try Self.verify(handle, info)
+        guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let id = plist["CFBundleIdentifier"] as? String, id.count <= 255,
+              id.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$"#, options: .regularExpression) != nil else { throw CareError.unsafePath }
+        let candidates = ["Library/Preferences/\(id).plist", "Library/Caches/\(id)", "Library/Logs/\(id)", "Library/Application Support/\(id)", "Library/Containers/\(id)", "Library/Saved Application State/\(id).savedState"]
+        var findings: [Finding] = [], examined = 0, skipped = 0, partial = false, warnings: [String] = []
+        var logical: Int64 = 0, allocated: Int64 = 0
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard examined < limits.maxFiles, findings.count < limits.maxResults, Date().timeIntervalSince(started) < limits.maxSeconds else { partial = true; break }
+            let url = home.appendingPathComponent(candidate)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            do {
+                let snapshot = try FileSnapshot.capture(url)
+                guard RecoveryStore.contains(snapshot.path, root: home.path) else { throw CareError.outOfScope }
+                if snapshot.directory {
+                    let remaining = ScanLimits(maxFiles: limits.maxFiles - examined, maxResults: limits.maxResults - findings.count, maxSeconds: limits.maxSeconds - Date().timeIntervalSince(started))
+                    let report = try await scan(.downloads, root: url, limits: remaining)
+                    findings += report.findings.map { Finding(snapshot: $0.snapshot, category: "Application resources", reason: "Exact bundle identifier \(id). This may include personal application data. Quit the application before removal.", recoverable: !id.hasPrefix("com.apple.")) }
+                    examined += report.examined; skipped += report.skipped; logical += report.totalLogicalBytes; allocated += report.totalAllocatedBytes
+                    partial = partial || report.partial; warnings += report.warnings.prefix(max(0, 20 - warnings.count))
+                } else {
+                    findings.append(Finding(snapshot: snapshot, category: "Application preference", reason: "Exact bundle identifier \(id). Preference reset removes customization.", recoverable: !id.hasPrefix("com.apple.")))
+                    examined += 1; logical += snapshot.bytes; allocated += snapshot.allocated
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { skipped += 1; if warnings.count < 20 { warnings.append(error.localizedDescription) } }
+        }
+        if includeBundle {
+            let bundle = try FileSnapshot.capture(app)
+            guard bundle.directory, !bundle.dataless else { throw CareError.unsafePath }
+            findings.append(Finding(snapshot: bundle, category: "Application bundle",
+                                    reason: id, recoverable: !id.hasPrefix("com.apple.")))
+        }
+        warnings.append("Only exact bundle-ID paths are associated. Shared containers, vendor-named folders, external data and system-wide resources are not included.")
+        return ScanReport(kind: .appResources, root: home.path, findings: findings.sorted { $0.bytes > $1.bytes }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: logical, totalAllocatedBytes: allocated)
+    }
+
+    static func targets(_ kind: ScanKind, root: URL) -> [(URL, String)] {
+        func dirs(_ values: [(String, String)]) -> [(URL, String)] { values.map { (root.appendingPathComponent($0.0), $0.1) } }
+        switch kind {
+        case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
+        case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox")])
+        case .preferences: return dirs([("Library/Preferences", "User preferences")])
+        case .startup: return dirs([("Library/LaunchAgents", "User launch agents")])
+        case .cloud: return dirs([("Library/CloudStorage", "File Provider storage"), ("Library/Mobile Documents/com~apple~CloudDocs", "iCloud Drive"), ("Dropbox", "Dropbox")])
+        case .aiModels: return dirs([(".ollama/models", "Ollama models"), (".lmstudio/models", "LM Studio models")])
+        case .mailAttachments: return dirs([("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", "Mail downloads")])
+        case .backups: return dirs([("Library/Application Support/MobileSync/Backup", "iOS backups")])
+        case .trash: return dirs([(".Trash", "Trash")])
+        case .plugins: return dirs([("Library/Audio/Plug-Ins", "Audio plugins")])
+        case .security: return []
+        default: return [(root, kind.rawValue)]
+        }
+    }
+    static func openVerified(_ s: FileSnapshot) throws -> FileHandle {
+        let url = URL(fileURLWithPath: s.path)
+        let parent = try RecoveryStore.openDirectory(url.deletingLastPathComponent().path); defer { close(parent) }
+        let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { throw CareError.unsafePath }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, FileSnapshot.from(info, path: s.path) == s else { close(fd); throw CareError.changed }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+    static func verify(_ h: FileHandle, _ s: FileSnapshot) throws {
+        var info = stat()
+        guard fstat(h.fileDescriptor, &info) == 0, FileSnapshot.from(info, path: s.path) == s else { throw CareError.changed }
+    }
+    static func digest(_ s: FileSnapshot, deadline: Date) throws -> String {
+        let h = try openVerified(s); defer { try? h.close() }
+        var sha = SHA256(), bytes: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            guard Date() < deadline else { throw CocoaError(.userCancelled) }
+            let data = try h.read(upToCount: 1_048_576) ?? Data()
+            if data.isEmpty { break }
+            bytes += Int64(data.count); guard bytes <= s.bytes else { throw CareError.changed }
+            sha.update(data: data)
+        }
+        guard bytes == s.bytes else { throw CareError.changed }; try verify(h, s)
+        let digits = Array("0123456789abcdef".utf8)
+        return String(decoding: sha.finalize().flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
+    }
+    static func equal(_ a: FileSnapshot, _ b: FileSnapshot, deadline: Date) throws -> Bool {
+        let l = try openVerified(a), r = try openVerified(b); defer { try? l.close(); try? r.close() }
+        var count: Int64 = 0
+        while true {
+            try Task.checkCancellation(); guard Date() < deadline else { throw CocoaError(.userCancelled) }
+            let x = try l.read(upToCount: 1_048_576) ?? Data(), y = try r.read(upToCount: 1_048_576) ?? Data()
+            if x != y { return false }; count += Int64(x.count)
+            guard count <= a.bytes else { throw CareError.changed }
+            if x.isEmpty { break }
+        }
+        guard count == a.bytes else { throw CareError.changed }
+        try verify(l, a); try verify(r, b); return true
+    }
+    static func imageHash(_ s: FileSnapshot) -> UInt64? {
+        autoreleasepool {
+            guard let h = try? openVerified(s) else { return nil }; defer { try? h.close() }
+            // A bounded data read avoids URL-based decoding following a replaced parent directory.
+            guard let data = try? h.read(upToCount: 50 * 1024 * 1024), (try? verify(h, s)) != nil,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0, width <= 20000, height <= 20000, width * height <= 100_000_000,
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 256] as CFDictionary) else { return nil }
+            var pixels = [UInt8](repeating: 0, count: 72)
+            let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                guard let ctx = CGContext(data: buffer.baseAddress, width: 9, height: 8, bitsPerComponent: 8, bytesPerRow: 9, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: 9, height: 8)); return true
+            }
+            guard rendered else { return nil }
+            var hash: UInt64 = 0
+            for y in 0..<8 { for x in 0..<8 { hash = (hash << 1) | (pixels[y * 9 + x] > pixels[y * 9 + x + 1] ? 1 : 0) } }
+            return hash
+        }
+    }
+}
