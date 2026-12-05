@@ -89,12 +89,13 @@ import PulseCore
         let smartReview = feature.id == "smart.quick"
         worker = Task {
             do {
-                let value = try await Task.detached(priority: .utility) {
+                let scanTask = Task.detached(priority: .utility) {
                     if smartReview { return try await Scanner().smartReview(root: root) }
                     if kind == .appLeftovers { return try await Scanner().applicationLeftovers(applications: root, home: home) }
                     if kind == .appResources { return try await Scanner().applicationResources(app: root, home: home, includeBundle: includeBundle) }
                     return try await Scanner().scan(kind, root: root, targetCategories:categories)
-                }.value
+                }
+                let value = try await withTaskCancellationHandler(operation: { try await scanTask.value }, onCancel: { scanTask.cancel() })
                 if generation == id { report = value }
             } catch is CancellationError { if generation == id { message = "Scan cancelled. No files were changed." } }
             catch { if generation == id { message = error.localizedDescription } }
@@ -182,7 +183,8 @@ import PulseCore
         guard !busy else { return }; busy = true; message = "Reading the local Apple Mail index…"
         let home = home, id = UUID(); generation = id
         worker = Task {
-            let result = await Task.detached(priority: .utility) { Result { try LocalServices.inspectMail(home: home) } }.value
+            let readTask = Task.detached(priority: .utility) { Result { try LocalServices.inspectMail(home: home) } }
+            let result = await withTaskCancellationHandler(operation: { await readTask.value }, onCancel: { readTask.cancel() })
             guard generation == id else { return }
             switch result {
             case .success(let report): self.localMail = report; self.message = report.warnings.joined(separator: "\n")
@@ -195,7 +197,8 @@ import PulseCore
         guard !busy else { return }; busy = true; message = "Inspecting local cloud folders…"
         let home = home, id = UUID(); generation = id
         worker = Task {
-            let result = await Task.detached(priority: .utility) { LocalServices.discoverCloud(home: home, isCancelled: { Task.isCancelled }) }.value
+            let readTask = Task.detached(priority: .utility) { LocalServices.discoverCloud(home: home, isCancelled: { Task.isCancelled }) }
+            let result = await withTaskCancellationHandler(operation: { await readTask.value }, onCancel: { readTask.cancel() })
             guard generation == id else { return }
             self.localCloud = result; self.busy = false; self.worker = nil
         }

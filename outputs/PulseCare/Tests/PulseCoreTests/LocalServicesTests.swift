@@ -60,4 +60,18 @@ final class LocalServicesTests: XCTestCase {
         XCTAssertTrue(provider.partial)
         XCTAssertTrue(provider.note.contains("Counts are partial"))
     }
+
+    func testCloudDiscoveryStopsWhenCancelledAndMarksPartialResults() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = home.appendingPathComponent("Library/CloudStorage/Provider", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        for n in 0..<20 { try Data([UInt8(n)]).write(to: storage.appendingPathComponent("\(n).txt")) }
+        defer { try? FileManager.default.removeItem(at: home) }
+        var checks = 0
+        let report = LocalServices.discoverCloud(home: home, isCancelled: { checks += 1; return checks > 4 })
+        let provider = try XCTUnwrap(report.first { $0.name == "Provider" })
+        XCTAssertTrue(provider.partial)
+        XCTAssertTrue(provider.note.contains("cancelled"))
+        XCTAssertLessThan(provider.visibleItems, 20)
+    }
 }
