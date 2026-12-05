@@ -28,8 +28,29 @@ final class LocalServicesTests: XCTestCase {
         XCTAssertEqual(report.messages[0].sender, "digest@example.test")
         XCTAssertEqual(report.messages[0].attachmentCount, 1)
         XCTAssertTrue(report.messages[0].newsletterHint)
+        XCTAssertFalse(report.partial)
         XCTAssertEqual(report.messages(for: "email.unsubscribe").map(\.rowID), [7])
         XCTAssertEqual(try Data(contentsOf: index), before)
+    }
+
+    func testMailIndexDiscoveryLimitIsReportedInsteadOfShowingEmptyAsComplete() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let index = home.appendingPathComponent("Library/Mail/V10/MailData/Envelope Index")
+        try FileManager.default.createDirectory(at: index.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("ignored".utf8).write(to: home.appendingPathComponent("Library/Mail/first"))
+        defer { try? FileManager.default.removeItem(at: home) }
+        let report = try LocalServices.inspectMail(home: home, maxEntries: 1)
+        XCTAssertTrue(report.partial)
+        XCTAssertTrue(report.warnings.contains { $0.contains("entry") || $0.contains("limit") })
+    }
+
+    func testMailIndexDiscoveryStopsWhenCancelled() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Library/Mail/V10"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let report = try LocalServices.inspectMail(home: home, isCancelled: { true })
+        XCTAssertTrue(report.partial)
+        XCTAssertEqual(report.databaseCount, 0)
     }
 
     func testCloudDiscoveryReportsOnlyLocalFileProviderContent() throws {

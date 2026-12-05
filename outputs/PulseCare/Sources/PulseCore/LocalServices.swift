@@ -15,10 +15,11 @@ public struct LocalMailMessage: Codable, Sendable, Identifiable {
 }
 
 public struct LocalMailReport: Codable, Sendable {
-    public init(messages: [LocalMailMessage], databaseCount: Int, warnings: [String]) {
+    public init(messages: [LocalMailMessage], databaseCount: Int, warnings: [String], partial: Bool = false) {
         self.messages = messages
         self.databaseCount = databaseCount
         self.warnings = warnings
+        self.partial = partial
     }
 
     public func messages(for feature: String) -> [LocalMailMessage] {
@@ -37,6 +38,7 @@ public struct LocalMailReport: Codable, Sendable {
     public let messages: [LocalMailMessage]
     public let databaseCount: Int
     public let warnings: [String]
+    public let partial: Bool
 }
 
 public struct LocalCloudProvider: Codable, Sendable, Identifiable {
@@ -52,30 +54,39 @@ public struct LocalCloudProvider: Codable, Sendable, Identifiable {
 
 public enum LocalServices {
     private static let mailRoot = "Library/Mail"
-    public static func inspectMail(home: URL = FileManager.default.homeDirectoryForCurrentUser, limit: Int = 5000) throws -> LocalMailReport {
+    public static func inspectMail(home: URL = FileManager.default.homeDirectoryForCurrentUser, limit: Int = 5000, maxEntries: Int = 100_000, maxSeconds: Double = 20, isCancelled: () -> Bool = { Task.isCancelled }) throws -> LocalMailReport {
+        let limit = min(5000, max(1, limit)), maxEntries = max(1, maxEntries), maxSeconds = max(0.1, maxSeconds), started = Date()
         let root = home.appendingPathComponent(mailRoot, isDirectory: true)
         guard FileManager.default.fileExists(atPath: root.path) else {
             return LocalMailReport(messages: [], databaseCount: 0, warnings: ["Apple Mail local store was not found. Importing or connecting an account is outside this offline workflow."])
         }
         let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsPackageDescendants])
-        var databases: [URL] = []
+        var databases: [URL] = [], inspected = 0, partial = false, warnings: [String] = []
         while let url = enumerator?.nextObject() as? URL {
+            if isCancelled() { partial = true; break }
+            inspected += 1
+            if inspected > maxEntries || Date().timeIntervalSince(started) >= maxSeconds { partial = true; break }
             if url.lastPathComponent.hasSuffix("-wal") || url.lastPathComponent.hasSuffix("-shm") { continue }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { enumerator?.skipDescendants(); continue }
             if url.lastPathComponent == "Envelope Index" {
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 if values?.isSymbolicLink != true, values?.isRegularFile == true { databases.append(url) }
             }
-            if databases.count >= 100 { break }
+            if databases.count >= 100 { partial = true; break }
         }
-        var messages: [LocalMailMessage] = [], warnings: [String] = []
+        var messages: [LocalMailMessage] = []
+        if partial { warnings.append("Mail index discovery reached a time, entry or database limit, or was cancelled. Results may be partial.") }
         for (indexNumber, database) in databases.sorted(by: { $0.path < $1.path }).enumerated() {
+            if isCancelled() || Date().timeIntervalSince(started) >= maxSeconds { partial = true; break }
             guard messages.count < limit else { warnings.append("Message listing capped at \(limit) local records."); break }
             var handle: OpaquePointer?
             guard sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let handle else {
                 warnings.append("A Mail database was unavailable. Close Mail or grant Files and Folders access to inspect it.")
+                partial = true
                 continue
             }
             defer { sqlite3_close(handle) }
+            sqlite3_busy_timeout(handle, 500)
             var columns: OpaquePointer?
             var hasMailboxURL = false
             if sqlite3_prepare_v2(handle, "PRAGMA table_info(mailboxes)", -1, &columns, nil) == SQLITE_OK,
@@ -99,11 +110,13 @@ public enum LocalServices {
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
                 warnings.append("Mail database schema differs from the supported local index. No data was changed.")
+                partial = true
                 continue
             }
             defer { sqlite3_finalize(statement) }
             sqlite3_bind_int(statement, 1, Int32(max(0, limit - messages.count)))
             while sqlite3_step(statement) == SQLITE_ROW {
+                if isCancelled() || Date().timeIntervalSince(started) >= maxSeconds { partial = true; break }
                 let rowID = sqlite3_column_int64(statement, 0)
                 let sender = columnText(statement, 1)
                 let subject = columnText(statement, 2)
@@ -116,7 +129,8 @@ public enum LocalServices {
                 messages.append(LocalMailMessage(indexNumber: indexNumber, rowID: rowID, sender: sender, subject: subject, mailbox: mailbox, date: date, attachmentCount: attachments, newsletterHint: newsletter))
             }
         }
-        return LocalMailReport(messages: messages, databaseCount: databases.count, warnings: warnings)
+        if messages.count >= limit { warnings.append("Message listing capped at \(limit) local records."); partial = true }
+        return LocalMailReport(messages: messages, databaseCount: databases.count, warnings: warnings, partial: partial)
     }
 
     public static func discoverCloud(home: URL = FileManager.default.homeDirectoryForCurrentUser, maxFiles: Int = 100_000, maxSeconds: Double = 30, isCancelled: () -> Bool = { Task.isCancelled }) -> [LocalCloudProvider] {

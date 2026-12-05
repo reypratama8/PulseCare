@@ -182,6 +182,8 @@ struct CareView: View {
         return VStack(alignment: .leading, spacing: 10) {
             TextField("Search local sender, subject or mailbox", text: $model.query).textFieldStyle(.roundedBorder)
             Text("\(messages.count) local messages • \(report.databaseCount) Mail indexes").font(.headline)
+            if report.partial { Label("Partial local index results", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
+            ForEach(report.warnings, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
             Text("Read-only index view. Newsletter matching is a heuristic. PulseCare does not delete, archive, send, unsubscribe or alter mailbox state.").font(.caption).foregroundStyle(.secondary)
             List {
                 ForEach(sections.keys.sorted(), id: \.self) { sender in
