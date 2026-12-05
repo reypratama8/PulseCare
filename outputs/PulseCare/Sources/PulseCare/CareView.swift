@@ -266,11 +266,15 @@ struct CareView: View {
                 }
                 if visibleCount < findings.count { Button("Show more items") { visibleCount += 200 } }
             }.listStyle(.inset)
-            HStack {
-                Text("\(model.chosen.count) selected • \(displayBytes(model.selectedBytes))").font(.callout)
-                Spacer(); Button("Clear Selection") { model.selection = [] }
-                Button("Move to Recovery…") { confirmRecovery = true }.buttonStyle(.borderedProminent).disabled(model.chosen.isEmpty || model.busy)
-            }.padding(.horizontal, 26).padding(.bottom, 18)
+            if report.findings.contains(where: \.recoverable) {
+                HStack {
+                    Text("\(model.chosen.count) selected • \(displayBytes(model.selectedBytes))").font(.callout)
+                    Spacer(); Button("Clear Selection") { model.selection = [] }
+                    Button("Move to Recovery…") { confirmRecovery = true }.buttonStyle(.borderedProminent).disabled(model.chosen.isEmpty || model.busy)
+                }.padding(.horizontal, 26).padding(.bottom, 18)
+            } else {
+                Label("Read-only review. Use Finder or the owning app to make changes.", systemImage: "eye").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 26).padding(.bottom, 18)
+            }
         }
     }
     private func spaceBars(_ report: ScanReport) -> some View {

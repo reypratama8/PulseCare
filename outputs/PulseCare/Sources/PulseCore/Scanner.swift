@@ -27,6 +27,7 @@ public actor Scanner {
 
     public func scan(_ kind: ScanKind, root: URL, limits: ScanLimits = ScanLimits(), targetCategories: Set<String>? = nil) async throws -> ScanReport {
         if kind == .trash { return try await trashInventory(home: root, limits: limits) }
+        if kind == .externalTrash { return try await externalTrashInventory(limits: limits) }
         if kind == .documentVersions { return try await documentVersions(root: root) }
         if kind == .appLeftovers { return try await applicationLeftovers(applications: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
         if kind == .appResources { return try await applicationResources(app: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
@@ -203,6 +204,7 @@ public actor Scanner {
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
                         case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
+                        case .externalTrash: break
                         case .applications, .appResources, .appLeftovers, .appIntegrity: break
                         }
                     } catch is CancellationError { throw CancellationError() }
@@ -370,6 +372,52 @@ public actor Scanner {
         if partial { warn("Application leftover review reached a file, result or time limit. Results are partial.") }
         warn("Only exact reverse-DNS bundle-ID matches are listed. Vendor-name matches, shared folders, databases and external support paths are excluded. Candidates are never selectable for removal.")
         return ScanReport(kind: .appLeftovers, root: home.path, findings: findings.sorted { $0.path < $1.path }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: 0, totalAllocatedBytes: 0)
+    }
+
+    public func externalTrashInventory(limits: ScanLimits = ScanLimits(), mountedVolumes overrideVolumes: [URL]? = nil, userID overrideUserID: String? = nil) async throws -> ScanReport {
+        try Task.checkCancellation()
+        let started = Date()
+        let volumes: [URL]
+        if let overrideVolumes { volumes = overrideVolumes }
+        else {
+            let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey], options: [.skipHiddenVolumes]) ?? []
+            volumes = mounted.filter { (try? $0.resourceValues(forKeys: [.volumeIsInternalKey]).volumeIsInternal) == false }
+        }
+        let roots = Self.externalTrashRoots(volumes: volumes, userID: overrideUserID ?? String(getuid()))
+        var findings: [Finding] = [], warnings: [String] = [], examined = 0, skipped = 0
+        var logical: Int64 = 0, allocated: Int64 = 0, partial = false
+        for trashRoot in roots {
+            try Task.checkCancellation()
+            guard examined < limits.maxFiles, findings.count < limits.maxResults, Date().timeIntervalSince(started) < limits.maxSeconds else { partial = true; break }
+            guard Self.isSafeExternalTrashRoot(trashRoot) else { skipped += 1; if warnings.count < 20 { warnings.append("Skipped a redirected or unsafe external Trash folder.") }; continue }
+            let remaining = ScanLimits(maxFiles: limits.maxFiles - examined, maxResults: limits.maxResults - findings.count, maxSeconds: limits.maxSeconds - Date().timeIntervalSince(started))
+            do {
+                let report = try await scan(.space, root: trashRoot, limits: remaining)
+                findings += report.findings.map { Finding(snapshot: $0.snapshot, category: "External volume Trash", reason: "\(displayBytes($0.bytes)) on a mounted external volume. Restore or empty using Finder.", recoverable: false, measuredBytes: $0.measuredBytes, measuredAllocated: $0.measuredAllocated) }
+                examined += report.examined; skipped += report.skipped; logical += report.totalLogicalBytes; allocated += report.totalAllocatedBytes; partial = partial || report.partial
+                warnings += report.warnings.prefix(max(0, 19 - warnings.count))
+            } catch { skipped += 1; if warnings.count < 20 { warnings.append("Could not inspect an external Trash folder: \(error.localizedDescription)") } }
+        }
+        if roots.isEmpty && warnings.count < 20 { warnings.append("No accessible external-volume Trash folders were found.") }
+        if partial && warnings.count < 20 { warnings.append("External Trash review reached a scan budget. Results are partial.") }
+        if warnings.count < 20 { warnings.append("Read-only review. Items are never selected for removal; use Finder to restore or empty Trash.") }
+        return ScanReport(kind: .externalTrash, root: "/Volumes", findings: findings.sorted { $0.bytes > $1.bytes }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: logical, totalAllocatedBytes: allocated)
+    }
+
+    static func externalTrashRoots(volumes: [URL], userID: String) -> [URL] {
+        volumes.map { $0.appendingPathComponent(".Trashes", isDirectory: true).appendingPathComponent(userID, isDirectory: true) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .sorted { $0.path < $1.path }
+    }
+
+    static func isSafeExternalTrashRoot(_ root: URL) -> Bool {
+        let volume = root.deletingLastPathComponent().deletingLastPathComponent()
+        let trash = root.deletingLastPathComponent()
+        for url in [volume, trash, root] {
+            guard let snapshot = try? FileSnapshot.capture(url), snapshot.directory,
+                  let resolved = try? canonicalPath(url.path), resolved == (try? canonicalPath(url.standardizedFileURL.path)) else { return false }
+        }
+        return true
     }
 
     static func validBundleIdentifier(_ value: String) -> Bool {

@@ -41,6 +41,26 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), data)
     }
 
+    func testExternalTrashReviewIsBoundToTheCurrentUserAndReadOnly() async throws {
+        let home = try fixture(), volume = home.resolvingSymlinksInPath()
+        let source = try write(volume, ".Trashes/501/folder/file", Data("keep".utf8))
+        _ = try write(volume, ".Trashes/502/other", Data("other user".utf8))
+        let report = try await Scanner().externalTrashInventory(mountedVolumes: [volume], userID: "501")
+        XCTAssertEqual(report.kind, .externalTrash)
+        XCTAssertEqual(report.findings.count, 1)
+        XCTAssertFalse(try XCTUnwrap(report.findings.first).recoverable)
+        XCTAssertEqual(try Data(contentsOf: source), Data("keep".utf8))
+        XCTAssertTrue(report.findings.first?.reason.contains("using Finder") == true)
+    }
+
+    func testExternalTrashRejectsRedirectedPerUserFolder() throws {
+        let volume = try fixture(), outside = try fixture()
+        try FileManager.default.createDirectory(at: volume.appendingPathComponent(".Trashes"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside.appendingPathComponent("501"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: volume.appendingPathComponent(".Trashes/501"), withDestinationURL: outside.appendingPathComponent("501"))
+        XCTAssertFalse(Scanner.isSafeExternalTrashRoot(volume.appendingPathComponent(".Trashes/501")))
+    }
+
     func testInventoryRecognizesModelsDownloadsPluginsAndCaches() async throws {
         let root = try fixture()
         let data = Data("fixture".utf8)

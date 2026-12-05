@@ -49,6 +49,7 @@ import PulseCore
         if f.module != .email { localMail = nil }
         if f.module != .cloud { localCloud = [] }
         if f.scan == .systemCaches || f.scan == .systemLogs || f.scan == .deletedUsers { root = URL(fileURLWithPath: "/") }
+        else if f.scan == .externalTrash { root = URL(fileURLWithPath: "/Volumes") }
         else if f.scan == .languages || f.scan == .universalBinaries { root = URL(fileURLWithPath: "/Applications") }
         else if f.scan == .appIntegrity { root = URL(fileURLWithPath: "/Applications") }
         else if f.module == .cleanup { root = home }

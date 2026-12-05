@@ -11,7 +11,12 @@ import Darwin
             switch args.first {
             case "features": try emit(FeatureCatalog.all)
             case "scan":
+                if args.count == 2, args[1] == "externalTrash" {
+                    try emit(await Scanner().externalTrashInventory())
+                    break
+                }
                 guard args.count >= 4, let kind = ScanKind(rawValue: args[1]), args[2] == "--root" else { throw CLIError.usage }
+                guard kind != .externalTrash else { throw CLIError.usage }
                 let root = URL(fileURLWithPath: args[3])
                 guard FileManager.default.fileExists(atPath: root.path) else { throw CLIError.missing }
                 let report = try await Scanner().scan(kind, root: root)
@@ -33,6 +38,7 @@ import Darwin
                   pulsectl benchmark --root <fixture folder>
                   pulsectl idle
                   pulsectl scan <kind> --root <absolute folder>
+                  pulsectl scan externalTrash
                 Kinds: \(ScanKind.allCases.map(\.rawValue).joined(separator: ", "))
                 Results are bounded and may be partial. No CLI command removes files.
                 """)
