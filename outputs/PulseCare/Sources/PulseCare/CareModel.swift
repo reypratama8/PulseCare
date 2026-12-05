@@ -208,7 +208,7 @@ import PulseCore
         Task { do { message = try await action.run(); if message.isEmpty { message = "\(action.title) completed." } } catch { message = error.localizedDescription }; busy = false }
     }
     func exportReport() {
-        guard let report else { return }
+        guard report != nil else { return }
         let panel = NSSavePanel(); panel.allowedContentTypes = [.json]; panel.nameFieldStringValue = "PulseCare-scan.json"
         if panel.runModal() == .OK, let url = panel.url {
             do { try exportReport(to:url) }
