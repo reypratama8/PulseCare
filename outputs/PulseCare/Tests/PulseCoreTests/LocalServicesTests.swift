@@ -84,6 +84,34 @@ final class LocalServicesTests: XCTestCase {
         XCTAssertTrue(provider.note.contains("Counts are partial"))
     }
 
+    func testCloudDiscoveryBoundsDirectoryOnlyTraversal() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = home.appendingPathComponent("Library/CloudStorage/Provider")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for n in 0..<20 {
+            try FileManager.default.createDirectory(at: storage.appendingPathComponent("folder\(n)/nested"), withIntermediateDirectories: true)
+        }
+        let provider = try XCTUnwrap(LocalServices.discoverCloud(home: home, maxEntries: 4).first { $0.name == "Provider" })
+        XCTAssertEqual(provider.visibleItems, 0)
+        XCTAssertTrue(provider.partial)
+        XCTAssertTrue(provider.note.contains("budget"))
+    }
+
+    func testCloudDiscoveryRejectsRedirectedRoot() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home); try? FileManager.default.removeItem(at: outside) }
+        let source = outside.appendingPathComponent("private.txt")
+        try Data("preserve".utf8).write(to: source)
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("Dropbox"), withDestinationURL: outside)
+        let provider = try XCTUnwrap(LocalServices.discoverCloud(home: home).first { $0.name == "Dropbox legacy folder" })
+        XCTAssertEqual(provider.visibleItems, 0)
+        XCTAssertTrue(provider.partial)
+        XCTAssertEqual(try Data(contentsOf: source), Data("preserve".utf8))
+    }
+
     func testCloudDiscoveryStopsWhenCancelledAndMarksPartialResults() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let storage = home.appendingPathComponent("Library/CloudStorage/Provider", isDirectory: true)

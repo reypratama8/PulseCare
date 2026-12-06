@@ -141,36 +141,56 @@ public enum LocalServices {
         return LocalMailReport(messages: messages, databaseCount: databases.count, warnings: warnings, partial: partial)
     }
 
-    public static func discoverCloud(home: URL = FileManager.default.homeDirectoryForCurrentUser, maxFiles: Int = 100_000, maxSeconds: Double = 30, isCancelled: () -> Bool = { Task.isCancelled }) -> [LocalCloudProvider] {
+    public static func discoverCloud(home: URL = FileManager.default.homeDirectoryForCurrentUser, maxFiles: Int = 100_000, maxEntries: Int = 100_000, maxSeconds: Double = 30, isCancelled: () -> Bool = { Task.isCancelled }) -> [LocalCloudProvider] {
         let maxFiles = max(1, maxFiles), maxSeconds = max(0.1, maxSeconds), started = Date()
         let roots: [(String, URL, String)] = [
             ("iCloud Drive", home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true), "Local metadata only. Placeholder download state and remote sync completion are not inferred."),
             ("File Provider storage", home.appendingPathComponent("Library/CloudStorage", isDirectory: true), "Inspects provider roots such as Dropbox, Google Drive and OneDrive when present; no provider APIs or network requests."),
             ("Dropbox legacy folder", home.appendingPathComponent("Dropbox", isDirectory: true), "Local folder only. No remote account access."),
         ]
+        var remainingEntries = max(1, maxEntries)
+        var discoveryPartial = false
         let discovered = roots.flatMap { name, url, note -> [(String, URL, String)] in
-            guard name == "File Provider storage", let entries = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) else { return [(name, url, note)] }
-            let children: [(String, URL, String)] = entries.compactMap { child in
-                let v = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard v?.isDirectory == true, v?.isSymbolicLink != true else { return nil }
-                return (child.lastPathComponent, child, "Discovered local File Provider root. Remote sync state and online-only items are unknown.")
+            guard name == "File Provider storage" else { return [(name, url, note)] }
+            guard !isCancelled(), remainingEntries > 0, Date().timeIntervalSince(started) < maxSeconds else {
+                discoveryPartial = true
+                return [(name, url, note)]
             }
+            guard (try? FileSnapshot.capture(url).directory) == true,
+                  let entries = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) else { return [(name, url, note)] }
+            var children: [(String, URL, String)] = []
+            while !isCancelled(), remainingEntries > 0, Date().timeIntervalSince(started) < maxSeconds,
+                  let child = entries.nextObject() as? URL {
+                remainingEntries -= 1
+                entries.skipDescendants()
+                let v = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard v?.isDirectory == true, v?.isSymbolicLink != true else { continue }
+                children.append((child.lastPathComponent, child, "Discovered local File Provider root. Remote sync state and online-only items are unknown."))
+            }
+            discoveryPartial = isCancelled() || remainingEntries == 0 || Date().timeIntervalSince(started) >= maxSeconds
             return children.isEmpty ? [(name, url, note)] : children
         }
         var remaining = maxFiles
         return discovered.map { name, url, note in
             var count = 0, bytes: Int64 = 0, partial = false
-            guard !isCancelled(), remaining > 0, Date().timeIntervalSince(started) < maxSeconds else {
-                return LocalCloudProvider(name: name, path: url.path, exists: FileManager.default.fileExists(atPath: url.path), visibleItems: 0, localBytes: 0, note: note + " Scan stopped or budget exhausted before this provider was counted.", partial: true)
+            guard !isCancelled(), remaining > 0, remainingEntries > 0, Date().timeIntervalSince(started) < maxSeconds else {
+                return LocalCloudProvider(name: name, path: url.path, exists: FileManager.default.fileExists(atPath: url.path), visibleItems: 0, localBytes: 0, note: note + (isCancelled() ? " Scan cancelled before this provider was counted." : " Scan budget exhausted before this provider was counted."), partial: true)
+            }
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            guard (try? FileSnapshot.capture(url).directory) == true else {
+                return LocalCloudProvider(name: name, path: url.path, exists: exists, visibleItems: 0, localBytes: 0,
+                    note: note + (exists ? " Root is unreadable or redirected; contents were not inspected." : " Local folder was not found."), partial: exists || discoveryPartial)
             }
             if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
-                while !isCancelled(), remaining > 0, Date().timeIntervalSince(started) < maxSeconds, let item = e.nextObject() as? URL {
+                while !isCancelled(), remaining > 0, remainingEntries > 0, Date().timeIntervalSince(started) < maxSeconds, let item = e.nextObject() as? URL {
+                    remainingEntries -= 1
                     let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                    guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
+                    if values?.isSymbolicLink == true { e.skipDescendants(); continue }
+                    guard values?.isRegularFile == true else { continue }
                     count += 1; remaining -= 1; bytes += Int64(values?.fileSize ?? 0)
                 }
-                partial = isCancelled() || remaining == 0 || Date().timeIntervalSince(started) >= maxSeconds
-            }
+                partial = discoveryPartial || isCancelled() || remaining == 0 || remainingEntries == 0 || Date().timeIntervalSince(started) >= maxSeconds
+            } else { partial = true }
             return LocalCloudProvider(name: name, path: url.path, exists: FileManager.default.fileExists(atPath: url.path), visibleItems: count, localBytes: bytes, note: note + (partial ? (isCancelled() ? " Counts are partial because the scan was cancelled." : " Counts are partial because the shared scan budget was reached.") : ""), partial: partial)
         }
     }
