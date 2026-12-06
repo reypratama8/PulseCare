@@ -206,6 +206,16 @@ public actor Scanner {
                             let format = url.pathExtension.lowercased()
                             let known = ["gguf", "safetensors", "bin", "json"].contains(format) || url.lastPathComponent.hasPrefix("sha256-")
                             if known { add(s, "Local model " + (format.isEmpty ? "blob" : format), "\(category). \(displayBytes(s.bytes)). Model files may be referenced by several local models.", recoverable: false) }
+                        case .chatAttachments:
+                            let ext = url.pathExtension.lowercased()
+                            let type: String
+                            switch ext {
+                            case "jpg", "jpeg", "png", "heic", "gif", "webp", "tiff": type = "Photo"
+                            case "mp4", "mov", "m4v", "mkv", "webm": type = "Video"
+                            case "opus", "ogg", "m4a", "mp3", "aac", "wav", "caf": type = "Audio"
+                            default: type = "Document or other"
+                            }
+                            add(s, category + " • " + type, "Local attachment metadata • \(displayBytes(s.bytes)). May be the only copy. Review in Finder; no chat database or message body is read.", recoverable: false)
                         case .mailAttachments:
                             add(s, "Mail download: " + (url.pathExtension.isEmpty ? "other" : url.pathExtension.lowercased()), "Downloaded attachment • \(displayBytes(s.bytes)) • modified \(Date(timeIntervalSince1970: Double(s.modifiedSeconds)).formatted()). Review in Finder.", recoverable: false)
                         case .systemLogs, .deletedUsers, .backups, .trash, .plugins:
@@ -463,7 +473,7 @@ public actor Scanner {
         func dirs(_ values: [(String, String)]) -> [(URL, String)] { values.map { (root.appendingPathComponent($0.0), $0.1) } }
         switch kind {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
-        case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox")])
+        case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox"), ("Library/Application Support/Microsoft Edge", "Edge"), ("Library/Application Support/BraveSoftware/Brave-Browser", "Brave"), ("Library/Application Support/Arc/User Data", "Arc"), ("Library/Application Support/com.operasoftware.Opera", "Opera")])
         case .languages, .universalBinaries, .legacyBinaries: return [(root, "Application resources")]
         case .systemCaches: return dirs([("Library/Caches", "Shared caches")])
         case .systemLogs: return dirs([("Library/Logs", "System logs"), ("private/var/log", "System log files")])
@@ -481,6 +491,14 @@ public actor Scanner {
             ]
         case .cloud: return dirs([("Library/CloudStorage", "File Provider storage"), ("Library/Mobile Documents/com~apple~CloudDocs", "iCloud Drive"), ("Dropbox", "Dropbox")])
         case .aiModels: return dirs([(".ollama/models", "Ollama models"), (".lmstudio/models", "LM Studio models"), (".cache/huggingface/hub", "Hugging Face models")])
+        case .chatAttachments: return dirs([
+            ("Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media", "WhatsApp"),
+            ("Library/Group Containers/group.net.whatsapp.WhatsAppSMB.shared/Message/Media", "WhatsApp Business"),
+            ("Downloads/Telegram Desktop", "Telegram downloads"),
+            ("Library/Messages/Attachments", "Messages"),
+            ("Library/Application Support/Signal/attachments.noindex", "Signal"),
+            ("Documents/Zoom", "Zoom recordings")
+        ])
         case .mailAttachments: return dirs([("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", "Mail downloads")])
         case .backups: return dirs([("Library/Application Support/MobileSync/Backup", "iOS backups")])
         case .trash: return dirs([(".Trash", "Trash")])

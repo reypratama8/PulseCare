@@ -16,6 +16,32 @@ final class LocalInventoryTests: XCTestCase {
         return url
     }
 
+    func testChatAttachmentReviewPreservesFilesAndExcludesMessageStores() async throws {
+        let root = try fixture()
+        let paths = ["Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media/chat/photo.jpg", "Library/Group Containers/group.net.whatsapp.WhatsAppSMB.shared/Message/Media/chat/video.mp4", "Downloads/Telegram Desktop/audio.ogg", "Library/Messages/Attachments/message/file.pdf", "Library/Application Support/Signal/attachments.noindex/blob", "Documents/Zoom/session/recording.mp4"]
+        for path in paths { _ = try write(root, path, Data("keep".utf8)) }
+        _ = try write(root, "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite", Data("private".utf8))
+        _ = try write(root, "Library/Messages/chat.db", Data("private".utf8))
+        let report = try await Scanner().scan(.chatAttachments, root: root)
+        XCTAssertEqual(report.findings.count, 6)
+        XCTAssertFalse(report.partial)
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertTrue(report.findings.contains { $0.category == "WhatsApp • Photo" })
+        for path in paths { XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), Data("keep".utf8)) }
+        let limited = try await Scanner().scan(.chatAttachments, root: root, limits: ScanLimits(maxFiles: 1))
+        XCTAssertTrue(limited.partial)
+    }
+
+    func testAdditionalBrowserProfilesAreReadOnly() async throws {
+        let root = try fixture()
+        for name in ["Microsoft Edge", "BraveSoftware/Brave-Browser", "Arc/User Data", "com.operasoftware.Opera"] {
+            _ = try write(root, "Library/Application Support/" + name + "/Default/History", Data("private".utf8))
+        }
+        let report = try await Scanner().scan(.privacy, root: root)
+        XCTAssertEqual(Set(report.findings.map(\.category)), Set(["Edge", "Brave", "Arc", "Opera"]))
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+    }
+
     func testBackupDeviceMetadataAndMalformedFolderAreReported() async throws {
         let root = try fixture()
         let info = try PropertyListSerialization.data(fromPropertyList: ["Device Name": "Fixture phone", "Product Version": "18", "Product Type": "iPhone"], format: .binary, options: 0)

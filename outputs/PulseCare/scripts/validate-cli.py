@@ -7,7 +7,7 @@ def run(args,status=0):
  assert r.returncode==status,(args,r.returncode,r.stderr)
  return r.stdout
 ledger=json.loads((p/'docs/features.json').read_text());actual=json.loads(run(['features']))
-assert [{k:x.get(k) for k in ['id','title','module','status','scan','detail']} for x in ledger]==[{k:x.get(k) for k in ['id','title','module','status','scan','detail']} for x in actual];checks.append('All 91 runtime feature records match the source ledger')
+assert [{k:x.get(k) for k in ['id','title','module','status','scan','detail']} for x in ledger]==[{k:x.get(k) for k in ['id','title','module','status','scan','detail']} for x in actual];checks.append(f'All {len(ledger)} runtime feature records match the source ledger')
 assert 'read-only diagnostics' in run([]);run(['unknown-command'],2);run(['scan','invalid','--root','/'],1);run(['scan','downloads','--root','/does-not-exist/pulsecare-validation'],1);checks.append('Help, unknown commands, invalid scan kinds and missing roots return the expected status')
 run(['scan','externalTrash','--root','/'],1);checks.append('External Trash CLI rejects arbitrary roots and requires its dedicated read-only command')
 with tempfile.TemporaryDirectory(prefix='pulsecare-cli-validation-') as t:
