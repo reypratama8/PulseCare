@@ -200,6 +200,7 @@ public actor Scanner {
                             guard let schedule = Self.launchdScheduleDescription(plist) else { return }
                             let label = plist["Label"] as? String ?? url.deletingPathExtension().lastPathComponent
                             add(s, "Scheduled launchd job", "\(label) • \(schedule). Inventory only; launchd controls execution.", recoverable: false)
+                        case .deepCaches: add(s, category, "Cache file metadata. Review in Finder after quitting the owning app.", recoverable: false)
                         case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
                         case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
                         case .aiModels:
@@ -473,6 +474,16 @@ public actor Scanner {
         func dirs(_ values: [(String, String)]) -> [(URL, String)] { values.map { (root.appendingPathComponent($0.0), $0.1) } }
         switch kind {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
+        case .deepCaches: return dirs([
+            ("Library/Caches/Google/Chrome", "Chrome cache"), ("Library/Caches/Microsoft Edge", "Edge cache"),
+            ("Library/Caches/BraveSoftware", "Brave cache"), ("Library/Caches/Firefox", "Firefox cache"),
+            ("Library/Application Support/Google/Chrome/Default/Cache", "Chrome profile cache"),
+            ("Library/Application Support/Microsoft Edge/Default/Cache", "Edge profile cache"),
+            ("Library/Application Support/BraveSoftware/Brave-Browser/Default/Cache", "Brave profile cache"),
+            ("Library/Application Support/Slack/Cache", "Slack cache"), ("Library/Application Support/Slack/Code Cache", "Slack code cache"),
+            ("Library/Application Support/Discord/Cache", "Discord cache"), ("Library/Application Support/Discord/Code Cache", "Discord code cache"),
+            ("Library/Application Support/Code/Cache", "VS Code cache"), ("Library/Application Support/Code/Code Cache", "VS Code code cache")
+        ])
         case .privacy: return dirs([("Library/Safari", "Safari"), ("Library/Application Support/Google/Chrome", "Chrome"), ("Library/Application Support/Firefox", "Firefox"), ("Library/Application Support/Microsoft Edge", "Edge"), ("Library/Application Support/BraveSoftware/Brave-Browser", "Brave"), ("Library/Application Support/Arc/User Data", "Arc"), ("Library/Application Support/com.operasoftware.Opera", "Opera")])
         case .languages, .universalBinaries, .legacyBinaries: return [(root, "Application resources")]
         case .systemCaches: return dirs([("Library/Caches", "Shared caches")])

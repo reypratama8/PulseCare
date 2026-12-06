@@ -42,6 +42,18 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
     }
 
+    func testDeepCachesExcludeNeighboringAppDataAndPreserveFiles() async throws {
+        let root = try fixture()
+        let cache = try write(root, "Library/Application Support/Slack/Cache/blob", Data("cache".utf8))
+        let session = try write(root, "Library/Application Support/Slack/Local Storage/session", Data("keep".utf8))
+        let report = try await Scanner().scan(.deepCaches, root: root)
+        XCTAssertEqual(report.findings.count, 1)
+        XCTAssertEqual(report.findings.first?.category, "Slack cache")
+        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertEqual(try Data(contentsOf: cache), Data("cache".utf8))
+        XCTAssertEqual(try Data(contentsOf: session), Data("keep".utf8))
+    }
+
     func testBackupDeviceMetadataAndMalformedFolderAreReported() async throws {
         let root = try fixture()
         let info = try PropertyListSerialization.data(fromPropertyList: ["Device Name": "Fixture phone", "Product Version": "18", "Product Type": "iPhone"], format: .binary, options: 0)

@@ -45,6 +45,7 @@ public enum FeatureCatalog {
         Feature(id: "smart.quick", module: .smart, title: "Smart Care scan", status: .partial, scan: .cleanup, detail: "Review cleanup candidates and startup entries in one scan. Malware and update checks are unavailable."),
         Feature(id: "smart.security", module: .smart, title: "Security overview", status: .systemManaged, scan: .security, detail: "Opens macOS security controls; no malware-free verdict."),
         Feature(id: "smart.updates", module: .smart, title: "Vital updates", status: .integrationRequired, scan: nil, detail: "Requires an authenticated update catalog and signed installer pipeline."),
+        Feature(id: "cleanup.deepcache", module: .cleanup, title: "Browser and app cache review", status: .partial, scan: .deepCaches, detail: "Review selected browser and app cache locations in Finder. Additional browser profiles and sandboxed app caches are not yet covered."),
         Feature(id: "cleanup.cache", module: .cleanup, title: "User caches", status: .implemented, scan: .cleanup, detail: "Age-filtered cache files; review before removal."),
         Feature(id: "cleanup.logs", module: .cleanup, title: "User logs", status: .implemented, scan: .cleanup, detail: "Age-filtered logs."),
         Feature(id: "cleanup.systemcache", module: .cleanup, title: "Shared cache inspection", status: .implemented, scan: .systemCaches, detail: "Inspect readable files under /Library/Caches. Results include paths and sizes for review."),
