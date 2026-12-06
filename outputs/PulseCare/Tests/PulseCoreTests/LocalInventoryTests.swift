@@ -16,6 +16,32 @@ final class LocalInventoryTests: XCTestCase {
         return url
     }
 
+    func testDeveloperAndSharedLaunchInventoriesStayReadOnly() async throws {
+        let root = try fixture()
+        let plist = try PropertyListSerialization.data(fromPropertyList: [
+            "Label": "org.fixture.job", "name": "Fixture simulator", "runtime": "Fixture runtime"
+        ], format: .xml, options: 0)
+        let cases: [(ScanKind, String, String, Data)] = [
+            (.firmware, "Library/iTunes/iPad Software Updates/tablet.ipsw", "tablet.ipsw", Data("firmware".utf8)),
+            (.xcodeArchives, "Library/Developer/Xcode/Archives/2026/Test.xcarchive/Info.plist", "Test.xcarchive", plist),
+            (.simulatorDevices, "Library/Developer/CoreSimulator/Devices/00000000-0000-0000-0000-000000000001/device.plist", "00000000-0000-0000-0000-000000000001", plist),
+            (.xcodeDeviceSupport, "Library/Developer/Xcode/watchOS DeviceSupport/Test/Symbols/file", "Test", Data("symbols".utf8)),
+            (.sharedLaunchJobs, "System/Library/LaunchDaemons/org.fixture.job.plist", "org.fixture.job.plist", plist)
+        ]
+        _ = try write(root, "Library/iTunes/iPad Software Updates/personal.zip", Data("keep".utf8))
+        _ = try write(root, "Library/Developer/CoreSimulator/Devices/device_set.plist", plist)
+        for (kind, path, name, bytes) in cases {
+            let original = try write(root, path, bytes)
+            let report = try await Scanner().scan(kind, root: root)
+            XCTAssertEqual(report.findings.count, 1, kind.rawValue)
+            let finding = try XCTUnwrap(report.findings.first, kind.rawValue)
+            XCTAssertEqual(URL(fileURLWithPath: finding.path).lastPathComponent, name)
+            XCTAssertFalse(finding.recoverable)
+            XCTAssertEqual(try Data(contentsOf: original), bytes)
+            if kind == .simulatorDevices { XCTAssertTrue(finding.reason.contains("Fixture simulator")) }
+        }
+    }
+
     func testChatAttachmentReviewPreservesFilesAndExcludesMessageStores() async throws {
         let root = try fixture()
         let paths = ["Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media/chat/photo.jpg", "Library/Group Containers/group.net.whatsapp.WhatsAppSMB.shared/Message/Media/chat/video.mp4", "Downloads/Telegram Desktop/audio.ogg", "Library/Messages/Attachments/message/file.pdf", "Library/Application Support/Signal/attachments.noindex/blob", "Documents/Zoom/session/recording.mp4"]
@@ -52,6 +78,30 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertTrue(report.findings.isEmpty)
         XCTAssertTrue(report.warnings.contains { $0.contains("redirected") })
         XCTAssertEqual(try Data(contentsOf: secret), Data("keep".utf8))
+    }
+
+    func testSandboxedCacheScanExcludesContainerDocumentsAndSettings() async throws {
+        let root = try fixture()
+        let base = "Library/Containers/org.example.app/Data/"
+        let cache = try write(root, base + "Library/Caches/blob", Data("cache".utf8))
+        let document = try write(root, base + "Documents/important.txt", Data("keep".utf8))
+        _ = try write(root, base + "Library/Preferences/settings", Data("settings".utf8))
+        let report = try await Scanner().scan(.deepCaches, root: root)
+        XCTAssertEqual(report.findings.map(\.path), [try FileSnapshot.capture(cache).path])
+        XCTAssertEqual(report.findings.first?.recoverable, false)
+        XCTAssertEqual(try Data(contentsOf: document), Data("keep".utf8))
+    }
+
+    func testDeepCachesIncludeNumberedProfilesWithoutSessionData() async throws {
+        let root = try fixture()
+        let profile = "Library/Application Support/Google/Chrome/Profile 2/"
+        _ = try write(root, profile + "GPUCache/blob", Data("cache".utf8))
+        _ = try write(root, profile + "Local Storage/session", Data("keep".utf8))
+        _ = try write(root, "Library/Application Support/Google/Chrome/Not a profile/Cache/blob", Data("ignore".utf8))
+
+        let report = try await Scanner().scan(.deepCaches, root: root)
+        XCTAssertEqual(report.findings.map(\.category), ["Chrome profile cache"])
+        XCTAssertTrue(report.findings.first?.path.hasSuffix("Profile 2/GPUCache/blob") == true)
     }
 
     func testDeepCachesExcludeNeighboringAppDataAndPreserveFiles() async throws {

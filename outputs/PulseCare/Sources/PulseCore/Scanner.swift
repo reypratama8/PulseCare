@@ -119,9 +119,55 @@ public actor Scanner {
                             add(s, "Language resource", "Localized resource directory. Review in Finder.", recoverable: false)
                             return
                         }
+                        if s.directory && [.xcodeArchives, .simulatorDevices, .xcodeDeviceSupport].contains(kind) {
+                            let immediate = url.deletingLastPathComponent().path == target.path
+                            switch kind {
+                            case .xcodeArchives where url.pathExtension.lowercased() == "xcarchive":
+                                enumerator.skipDescendants()
+                                add(s, category, "Archive bundle. Review in Xcode Organizer.", recoverable: false)
+                            case .simulatorDevices, .xcodeDeviceSupport:
+                                enumerator.skipDescendants()
+                                guard immediate else { return }
+                                if kind == .simulatorDevices {
+                                    guard UUID(uuidString: url.lastPathComponent) != nil,
+                                          let device = try? Self.readPlist(url.appendingPathComponent("device.plist")) else { return }
+                                    let name = device["name"] as? String ?? "Unnamed simulator"
+                                    let runtime = device["runtime"] as? String ?? "Runtime unavailable"
+                                    add(s, category, "\(name) • \(runtime). Manage in Xcode.", recoverable: false)
+                                } else {
+                                    add(s, category, "Device support folder. Review in Finder.", recoverable: false)
+                                }
+                            default: break
+                            }
+                            return
+                        }
+                        if kind == .deepCaches, category == "Sandboxed app cache" {
+                            let components = url.path.dropFirst(target.path.count).split(separator: "/")
+                            let cachePath: [Substring] = ["Data", "Library", "Caches"]
+                            let depth = min(max(components.count - 1, 0), cachePath.count)
+                            guard !components.isEmpty,
+                                  components.dropFirst().prefix(depth).elementsEqual(cachePath.prefix(depth)),
+                                  components.count > 4 || s.directory else {
+                                enumerator.skipDescendants()
+                                return
+                            }
+                        }
+                        if kind == .deepCaches, category.hasSuffix("profile cache") {
+                            let components = url.path.dropFirst(target.path.count).split(separator: "/")
+                            guard let profile = components.first,
+                                  profile == "Default" || (profile.hasPrefix("Profile ") && Int(profile.dropFirst(8)) != nil) else {
+                                enumerator.skipDescendants()
+                                return
+                            }
+                            if components.count >= 2, !["Cache", "Code Cache", "GPUCache"].contains(String(components[1])) {
+                                enumerator.skipDescendants()
+                                return
+                            }
+                            guard components.count >= 3 || s.directory else { return }
+                        }
                         if s.directory {
                             if values.isPackage == true && kind != .space { skipped += 1 }
-                            if kind == .startup { enumerator.skipDescendants() }
+                            if kind == .startup || kind == .sharedLaunchJobs { enumerator.skipDescendants() }
                             return
                         }
                         let cloudOnly = values.isUbiquitousItem == true && values.ubiquitousItemDownloadingStatus != .current
@@ -185,7 +231,12 @@ public actor Scanner {
                             } catch {
                                 add(s, "Malformed preference file", "Could not parse this file as a property list. Review it before attempting any repair.", recoverable: false)
                             }
-                        case .startup:
+                        case .firmware:
+                            if url.pathExtension.lowercased() == "ipsw" {
+                                add(s, category, "Downloaded device firmware. Review in Finder.", recoverable: false)
+                            }
+                        case .xcodeArchives, .simulatorDevices, .xcodeDeviceSupport: break
+                        case .startup, .sharedLaunchJobs:
                             guard url.pathExtension == "plist" else { return }
                             guard s.bytes <= 1_048_576 else { skipped += 1; return }
                             let handle = try Self.openVerified(s); defer { try? handle.close() }
@@ -477,12 +528,30 @@ public actor Scanner {
         func dirs(_ values: [(String, String)]) -> [(URL, String)] { values.map { (root.appendingPathComponent($0.0), $0.1) } }
         switch kind {
         case .cleanup: return dirs([("Library/Caches", "User caches"), ("Library/Logs", "User logs"), ("Library/Developer/Xcode/DerivedData", "Xcode derived data"), ("Library/Developer/Xcode/iOS Device Logs", "iOS logs"), (".cache/huggingface", "AI download cache"), (".cache/lm-studio", "AI cache")])
+        case .firmware: return dirs([
+            ("Library/iTunes/iPhone Software Updates", "iOS firmware"),
+            ("Library/iTunes/iPad Software Updates", "iPadOS firmware")
+        ])
+        case .xcodeArchives: return dirs([("Library/Developer/Xcode/Archives", "Xcode archive")])
+        case .simulatorDevices: return dirs([("Library/Developer/CoreSimulator/Devices", "Simulator device")])
+        case .xcodeDeviceSupport: return dirs([
+            ("Library/Developer/Xcode/iOS DeviceSupport", "iOS device support"),
+            ("Library/Developer/Xcode/watchOS DeviceSupport", "watchOS device support")
+        ])
+        case .sharedLaunchJobs: return dirs([
+            ("Library/LaunchAgents", "Shared launch agent"),
+            ("Library/LaunchDaemons", "Shared launch daemon"),
+            ("System/Library/LaunchAgents", "System launch agent"),
+            ("System/Library/LaunchDaemons", "System launch daemon")
+        ])
         case .deepCaches: return dirs([
+            ("Library/Containers", "Sandboxed app cache"),
             ("Library/Caches/Google/Chrome", "Chrome cache"), ("Library/Caches/Microsoft Edge", "Edge cache"),
             ("Library/Caches/BraveSoftware", "Brave cache"), ("Library/Caches/Firefox", "Firefox cache"),
-            ("Library/Application Support/Google/Chrome/Default/Cache", "Chrome profile cache"),
-            ("Library/Application Support/Microsoft Edge/Default/Cache", "Edge profile cache"),
-            ("Library/Application Support/BraveSoftware/Brave-Browser/Default/Cache", "Brave profile cache"),
+            ("Library/Application Support/Google/Chrome", "Chrome profile cache"),
+            ("Library/Application Support/Microsoft Edge", "Edge profile cache"),
+            ("Library/Application Support/BraveSoftware/Brave-Browser", "Brave profile cache"),
+            ("Library/Application Support/Arc/User Data", "Arc profile cache"),
             ("Library/Application Support/Slack/Cache", "Slack cache"), ("Library/Application Support/Slack/Code Cache", "Slack code cache"),
             ("Library/Application Support/Discord/Cache", "Discord cache"), ("Library/Application Support/Discord/Code Cache", "Discord code cache"),
             ("Library/Application Support/Code/Cache", "VS Code cache"), ("Library/Application Support/Code/Code Cache", "VS Code code cache")

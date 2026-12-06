@@ -48,7 +48,7 @@ import PulseCore
         cancel(); feature = f; report = nil; snapshotNames = nil; selection = []; message = ""
         if f.module != .email && f.id != "cleanup.mailtrash" { localMail = nil }
         if f.module != .cloud { localCloud = [] }
-        if f.scan == .systemCaches || f.scan == .systemLogs || f.scan == .deletedUsers || f.scan == .periodicJobs { root = URL(fileURLWithPath: "/") }
+        if f.scan == .systemCaches || f.scan == .systemLogs || f.scan == .deletedUsers || f.scan == .periodicJobs || f.scan == .sharedLaunchJobs { root = URL(fileURLWithPath: "/") }
         else if f.scan == .externalTrash { root = URL(fileURLWithPath: "/Volumes") }
         else if f.scan == .languages || f.scan == .universalBinaries { root = URL(fileURLWithPath: "/Applications") }
         else if f.scan == .appIntegrity { root = URL(fileURLWithPath: "/Applications") }
