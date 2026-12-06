@@ -49,6 +49,9 @@ public actor Scanner {
             try Task.checkCancellation()
             guard fm.fileExists(atPath: target.path) else { continue }
             let targetPath = try canonicalPath(target.path)
+            guard targetPath == target.path else {
+                skipped += 1; warn("Excluded a redirected scan target: \(target.path)"); continue
+            }
             guard targetPath == root.path || RecoveryStore.contains(targetPath, root: root.path) else {
                 skipped += 1; warn("Excluded a target outside the selected root: \(target.path)"); continue
             }

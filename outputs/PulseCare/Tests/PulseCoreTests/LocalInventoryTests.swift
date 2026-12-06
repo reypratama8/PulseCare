@@ -42,6 +42,18 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
     }
 
+    func testDeepCacheRejectsRedirectedTargetWithinHome() async throws {
+        let root = try fixture().resolvingSymlinksInPath()
+        let secret = try write(root, "Documents/private/secret.txt", Data("keep".utf8))
+        let support = root.appendingPathComponent("Library/Application Support/Slack")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: support.appendingPathComponent("Cache"), withDestinationURL: secret.deletingLastPathComponent())
+        let report = try await Scanner().scan(.deepCaches, root: root)
+        XCTAssertTrue(report.findings.isEmpty)
+        XCTAssertTrue(report.warnings.contains { $0.contains("redirected") })
+        XCTAssertEqual(try Data(contentsOf: secret), Data("keep".utf8))
+    }
+
     func testDeepCachesExcludeNeighboringAppDataAndPreserveFiles() async throws {
         let root = try fixture()
         let cache = try write(root, "Library/Application Support/Slack/Cache/blob", Data("cache".utf8))
