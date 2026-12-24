@@ -16,7 +16,19 @@ final class LocalInventoryTests: XCTestCase {
         return url
     }
 
-    func testDeveloperAndSharedLaunchInventoriesStayReadOnly() async throws {
+    func testTrashRejectsChangedFileBeforeMovingIt() throws {
+        let root = try fixture()
+        let file = try write(root, "fixture.txt", Data("original".utf8))
+        let snapshot = try FileSnapshot.capture(file)
+        let replacement = Data("changed content".utf8)
+        try replacement.write(to: file)
+        XCTAssertThrowsError(try RecoveryStore.moveToTrash(snapshot, allowedRoots: [root])) { error in
+            guard case CareError.changed = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertEqual(try Data(contentsOf: file), replacement)
+    }
+
+    func testDeveloperAndSharedLaunchInventories() async throws {
         let root = try fixture()
         let plist = try PropertyListSerialization.data(fromPropertyList: [
             "Label": "org.fixture.job", "name": "Fixture simulator", "runtime": "Fixture runtime"
@@ -36,8 +48,19 @@ final class LocalInventoryTests: XCTestCase {
             XCTAssertEqual(report.findings.count, 1, kind.rawValue)
             let finding = try XCTUnwrap(report.findings.first, kind.rawValue)
             XCTAssertEqual(URL(fileURLWithPath: finding.path).lastPathComponent, name)
-            XCTAssertFalse(finding.recoverable)
+            XCTAssertEqual(finding.recoverable, [.firmware, .xcodeArchives, .xcodeDeviceSupport].contains(kind))
+            if kind == .xcodeArchives || kind == .xcodeDeviceSupport {
+                XCTAssertTrue(RecoveryStore.isXcodeTrashDirectory(URL(fileURLWithPath: finding.path), allowedRoots: [root]))
+                XCTAssertFalse(RecoveryStore.isXcodeTrashDirectory(URL(fileURLWithPath: report.root).appendingPathComponent("Documents/Test.xcarchive"), allowedRoots: [root]))
+            }
             XCTAssertEqual(try Data(contentsOf: original), bytes)
+            if kind == .firmware {
+                let store = try RecoveryStore(directory: root.appendingPathComponent("Fixture Recovery"))
+                let entry = try store.move(finding.snapshot, allowedRoots: [root])
+                XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+                try store.restore(entry)
+                XCTAssertEqual(try Data(contentsOf: original), bytes)
+            }
             if kind == .simulatorDevices { XCTAssertTrue(finding.reason.contains("Fixture simulator")) }
         }
     }
@@ -51,7 +74,7 @@ final class LocalInventoryTests: XCTestCase {
         let report = try await Scanner().scan(.chatAttachments, root: root)
         XCTAssertEqual(report.findings.count, 6)
         XCTAssertFalse(report.partial)
-        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertTrue(report.findings.allSatisfy { $0.recoverable })
         XCTAssertTrue(report.findings.contains { $0.category == "WhatsApp • Photo" })
         for path in paths { XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), Data("keep".utf8)) }
         let limited = try await Scanner().scan(.chatAttachments, root: root, limits: ScanLimits(maxFiles: 1))
@@ -88,7 +111,7 @@ final class LocalInventoryTests: XCTestCase {
         _ = try write(root, base + "Library/Preferences/settings", Data("settings".utf8))
         let report = try await Scanner().scan(.deepCaches, root: root)
         XCTAssertEqual(report.findings.map(\.path), [try FileSnapshot.capture(cache).path])
-        XCTAssertEqual(report.findings.first?.recoverable, false)
+        XCTAssertEqual(report.findings.first?.recoverable, true)
         XCTAssertEqual(try Data(contentsOf: document), Data("keep".utf8))
     }
 
@@ -111,7 +134,7 @@ final class LocalInventoryTests: XCTestCase {
         let report = try await Scanner().scan(.deepCaches, root: root)
         XCTAssertEqual(report.findings.count, 1)
         XCTAssertEqual(report.findings.first?.category, "Slack cache")
-        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        XCTAssertTrue(report.findings.allSatisfy { $0.recoverable })
         XCTAssertEqual(try Data(contentsOf: cache), Data("cache".utf8))
         XCTAssertEqual(try Data(contentsOf: session), Data("keep".utf8))
     }
@@ -125,7 +148,10 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertEqual(report.findings.count, 2)
         XCTAssertTrue(report.findings.contains { $0.reason.contains("Fixture phone") })
         XCTAssertTrue(report.findings.contains { $0.reason.contains("Malformed") })
-        XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
+        let candidate = try XCTUnwrap(report.findings.first(where: { $0.recoverable }))
+        XCTAssertTrue(candidate.path.hasSuffix("/device"))
+        XCTAssertTrue(RecoveryStore.isDeviceBackupTrashDirectory(URL(fileURLWithPath: candidate.path), allowedRoots: [root]))
+        XCTAssertEqual(report.findings.filter(\.recoverable).count, 1)
         XCTAssertEqual(try Data(contentsOf: source), info)
     }
 
@@ -198,7 +224,8 @@ final class LocalInventoryTests: XCTestCase {
         XCTAssertEqual(cache.findings.count, 1)
         let plugin = try await Scanner().scan(.plugins, root: root)
         XCTAssertTrue(try XCTUnwrap(plugin.findings.first).reason.contains("org.fixture.plugin • 2.0"))
-        for report in [model, attachment, cache, plugin] {
+        XCTAssertEqual(attachment.findings.first?.recoverable, true)
+        for report in [model, cache, plugin] {
             XCTAssertTrue(report.findings.allSatisfy { !$0.recoverable })
         }
     }

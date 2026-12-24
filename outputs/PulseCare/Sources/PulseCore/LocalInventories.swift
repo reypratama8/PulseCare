@@ -45,7 +45,7 @@ extension Scanner {
         guard resolved == trash.path else { throw CareError.unsafePath }
         let report = try await scan(.space, root: trash, limits: limits)
         let findings = report.findings.map {
-            Finding(snapshot: $0.snapshot, category: "Trash item", reason: "\(displayBytes($0.bytes)) logical • \(displayBytes($0.measuredAllocated ?? 0)) allocated. Review in Finder's Trash.",
+            Finding(snapshot: $0.snapshot, category: "Trash item", reason: "\(displayBytes($0.bytes)) logical • \(displayBytes($0.measuredAllocated ?? 0)) allocated.",
                     recoverable: false, measuredBytes: $0.bytes, measuredAllocated: $0.measuredAllocated)
         }
         return ScanReport(kind: .trash, root: root.path, findings: findings, examined: report.examined,

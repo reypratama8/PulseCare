@@ -6,14 +6,15 @@
 <key>CFBundleName</key><string>PulseCare</string>
 <key>CFBundleDisplayName</key><string>PulseCare</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSDownloadsFolderUsageDescription</key><string>Inspect files you choose for storage review.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Inspect files you choose for storage review.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Inspect files you choose for storage review.</string>
+<key>NSAppleEventsUsageDescription</key><string>Ask Finder to empty the Trash when you choose Empty with Finder.</string>
 <key>NSMicrophoneUsageDescription</key><string>Capture short voice queries so you can search PulseCare tools on this Mac. Audio is not stored and is not sent to a network service.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe a short voice query on this Mac and search PulseCare tools. PulseCare requires on-device recognition and does not send audio over the network.</string>
 </dict></plist>

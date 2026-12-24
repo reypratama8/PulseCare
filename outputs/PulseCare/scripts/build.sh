@@ -15,7 +15,7 @@ cp "$task_bin/PulseCare" "$task_stage/PulseCare.app/Contents/MacOS/PulseCare"
 cp "$task_bin/pulsectl" "$task_stage/pulsectl"
 cp -R "$task_project/BrowserCare" "$task_stage/PulseCare.app/Contents/Resources/"
 cp "$task_project/scripts/Info.plist" "$task_stage/PulseCare.app/Contents/Info.plist"
-codesign --force --sign - --options runtime "$task_stage/PulseCare.app"
+codesign --force --sign - --options runtime --entitlements "$task_project/scripts/PulseCare.entitlements" "$task_stage/PulseCare.app"
 codesign --verify --deep --strict "$task_stage/PulseCare.app"
 python3 - "$task_stage" "$task_dist" "$task_scratch" <<'PYCODE'
 import os

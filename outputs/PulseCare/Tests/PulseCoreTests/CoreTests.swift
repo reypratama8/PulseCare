@@ -48,7 +48,7 @@ final class CoreTests: XCTestCase {
         let report = try await Scanner().scan(.duplicates, root: root)
         XCTAssertEqual(report.findings.count, 1)
         XCTAssertEqual(report.findings.first?.bytes, 4)
-        XCTAssertTrue(report.findings.first?.reason.contains("SHA-256") == true)
+        XCTAssertTrue(report.findings.first?.reason.contains("checked byte by byte") == true)
     }
     func testNeverFollowsSymlinksOrCountsHardlinksAsDuplicates() async throws {
         let root = try fixture(), outside = try fixture()

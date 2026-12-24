@@ -8,18 +8,18 @@ import CoreServices
 public actor Scanner {
     public init() {}
     public func smartReview(root: URL) async throws -> ScanReport {
-        let cleanup = try await scan(.cleanup, root: root)
-        let startup = try await scan(.startup, root: root)
+        let cleanup = try await ScanProgress.stage("Checking caches and logs", step: 1, of: 3, span: 0...0.95) { try await self.scan(.cleanup, root: root, limits: .complete) }
+        let security = try await ScanProgress.stage("Checking apps and startup programs", step: 2, of: 3, span: 0.95...0.99) { try await self.scan(.securityReview, root: root) }
+        let reviewed = Set(security.findings.map(\.path))
+        let startup = try await ScanProgress.stage("Checking startup items", step: 3, of: 3, span: 0.99...1) { try await self.scan(.startup, root: root) }.removingFindings(withIDs: reviewed)
         return ScanReport(
             kind: .cleanup, root: cleanup.root,
-            findings: cleanup.findings + startup.findings,
-            examined: cleanup.examined + startup.examined,
-            skipped: cleanup.skipped + startup.skipped,
-            elapsed: cleanup.elapsed + startup.elapsed,
+            findings: cleanup.findings.filter { !reviewed.contains($0.path) } + security.findings + startup.findings,
+            examined: cleanup.examined + security.examined + startup.examined,
+            skipped: cleanup.skipped + security.skipped + startup.skipped,
+            elapsed: cleanup.elapsed + security.elapsed + startup.elapsed,
             partial: cleanup.partial || startup.partial,
-            warnings: cleanup.warnings + startup.warnings + [
-                "Startup entries are for review. Malware scanning and update discovery are unavailable."
-            ],
+            warnings: cleanup.warnings + security.warnings + startup.warnings,
             totalLogicalBytes: cleanup.totalLogicalBytes + startup.totalLogicalBytes,
             totalAllocatedBytes: cleanup.totalAllocatedBytes + startup.totalAllocatedBytes
         )
@@ -28,6 +28,9 @@ public actor Scanner {
     public func scan(_ kind: ScanKind, root: URL, limits: ScanLimits = ScanLimits(), targetCategories: Set<String>? = nil) async throws -> ScanReport {
         if kind == .trash { return try await trashInventory(home: root, limits: limits) }
         if kind == .externalTrash { return try await externalTrashInventory(limits: limits) }
+        if kind == .securityReview { return try await securityReview(home: root) }
+        if kind == .devCaches { return try DevCaches.scan(home: root, limits: limits) }
+        if kind == .projects { return try ProjectFolders.scan(root: root, limits: limits) }
         if kind == .documentVersions { return try await documentVersions(root: root) }
         if kind == .appLeftovers { return try await applicationLeftovers(applications: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
         if kind == .appResources { return try await applicationResources(app: root, home: FileManager.default.homeDirectoryForCurrentUser, limits: limits) }
@@ -40,13 +43,20 @@ public actor Scanner {
         var seen = Set<String>()
         var spaceStats: [String: (logical: Int64, allocated: Int64)] = [:]
         func warn(_ message: String) { if warnings.count < 20 { warnings.append(message) } }
-        func add(_ snapshot: FileSnapshot, _ category: String, _ reason: String, recoverable: Bool = true, group: String? = nil) {
-            guard findings.count < limits.maxResults else { partial = true; return }
-            findings.append(Finding(snapshot: snapshot, category: category, reason: reason, recoverable: recoverable, group: group))
+        func add(_ snapshot: FileSnapshot, _ category: String, _ reason: String, recoverable: Bool = true, group: String? = nil, keptCopy: FileSnapshot? = nil) {
+            var info = stat()
+            // SF_RESTRICTED (0x00080000) marks files protected by System Integrity Protection.
+            let locked = lstat(snapshot.path, &info) == 0 && info.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE) | 0x0008_0000) != 0
+            var note = locked ? "Locked or protected by macOS. " + reason : reason, movable = recoverable && !locked
+            if category == "User caches", let kept = KeptCaches.reason(snapshot.path) { note = kept; movable = false }
+            if movable && ["/Library/Mobile Documents/", "/Library/CloudStorage/"].contains(where: snapshot.path.contains) {
+                note = "In cloud storage, so removing it also removes it from your other devices. " + note
+            }
+            findings.append(Finding(snapshot: snapshot, category: category, reason: note, recoverable: movable, group: group, keptCopy: keptCopy))
         }
         let targets = Self.targets(kind, root: root).filter { targetCategories?.contains($0.1) ?? true }
+        var sources: [(target: URL, category: String, path: String, enumerator: FileManager.DirectoryEnumerator)] = []
         for (target, category) in targets {
-            try Task.checkCancellation()
             guard fm.fileExists(atPath: target.path) else { continue }
             let targetPath = try canonicalPath(target.path)
             guard targetPath == target.path else {
@@ -58,11 +68,23 @@ public actor Scanner {
             guard let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .isRegularFileKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .fileAllocatedSizeKey, .contentAccessDateKey], options: [.space, .languages, .universalBinaries, .legacyBinaries].contains(kind) ? [] : [.skipsPackageDescendants], errorHandler: { url, error in
                 skipped += 1; warn("\(url.path): \(error.localizedDescription)"); return true
             }) else { skipped += 1; warn("Cannot enumerate \(target.path)"); continue }
-            while let url = autoreleasepool(invoking: { enumerator.nextObject() as? URL }) {
+            sources.append((target, category, targetPath, enumerator))
+        }
+        let measuresFolders = [.backups, .xcodeArchives, .xcodeDeviceSupport, .applications, .applicationUsage, .simulatorDevices].contains(kind)
+        let steps = measuresFolders || kind == .duplicates || kind == .similarImages ? 2 : 1
+        ScanProgress.send("Checking files", of: steps, done: 0)
+        // Folders take turns, so one large folder cannot use up the whole budget before the others are read.
+        scanning: while !sources.isEmpty {
+            let source = sources.removeFirst()
+            let (target, category, targetPath, enumerator) = source
+            var turn = 0, finished = false
+            while turn < 512 {
+                guard let url = autoreleasepool(invoking: { enumerator.nextObject() as? URL }) else { finished = true; break }
                 try Task.checkCancellation()
-                if examined >= limits.maxFiles || Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break }
+                if examined >= limits.maxFiles || Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break scanning }
+                turn += 1
                 examined += 1
-                if examined % 512 == 0 { await Task.yield() }
+                if examined % 512 == 0 { ScanProgress.send("Checking files", of: steps, done: examined); await Task.yield() }
                 try autoreleasepool {
                     do {
                         let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .contentAccessDateKey])
@@ -98,7 +120,7 @@ public actor Scanner {
                                 let category = lastUse.map { Date().timeIntervalSince($0) > 180 * 86400 ? "Last observed use over 180 days ago" : "Recently used" } ?? "Usage metadata unavailable"
                                 add(s, category, "\(id) • \(version). Last observed use: \(lastUse?.formatted() ?? "Unknown"). Spotlight metadata can be incomplete.", recoverable: false)
                             } else {
-                                add(s, "Application", "\(id) • \(version). Bundle size is directory metadata, not recursive storage. Related files require a separate explicit folder scan.", recoverable: id != "Unknown bundle ID" && !id.hasPrefix("com.apple."))
+                                add(s, "Application", "\(id) • \(version). Related files require a separate explicit folder scan.", recoverable: id != "Unknown bundle ID" && !id.hasPrefix("com.apple."))
                             }
                             return
                         }
@@ -111,7 +133,7 @@ public actor Scanner {
                         if kind == .backups, s.directory, url.deletingLastPathComponent().path == target.path {
                             enumerator.skipDescendants()
                             let metadata = (try? Self.backupMetadata(url)) ?? "Malformed or unreadable backup metadata. Review this backup folder."
-                            add(s, "Device backup", metadata, recoverable: false)
+                            add(s, "Device backup", metadata, recoverable: RecoveryStore.hasDeviceBackupMetadata(url))
                             return
                         }
                         if kind == .languages, s.directory, url.pathExtension == "lproj" {
@@ -124,7 +146,7 @@ public actor Scanner {
                             switch kind {
                             case .xcodeArchives where url.pathExtension.lowercased() == "xcarchive":
                                 enumerator.skipDescendants()
-                                add(s, category, "Archive bundle. Review in Xcode Organizer.", recoverable: false)
+                                add(s, category, "Archive bundle. Keep archives you may need for distribution or crash symbolication.")
                             case .simulatorDevices, .xcodeDeviceSupport:
                                 enumerator.skipDescendants()
                                 guard immediate else { return }
@@ -133,9 +155,9 @@ public actor Scanner {
                                           let device = try? Self.readPlist(url.appendingPathComponent("device.plist")) else { return }
                                     let name = device["name"] as? String ?? "Unnamed simulator"
                                     let runtime = device["runtime"] as? String ?? "Runtime unavailable"
-                                    add(s, category, "\(name) • \(runtime). Manage in Xcode.", recoverable: false)
+                                    add(s, category, "\(name) • \(runtime). Deleting it also deletes the apps and data inside this simulator.", recoverable: false)
                                 } else {
-                                    add(s, category, "Device support folder. Review in Finder.", recoverable: false)
+                                    add(s, category, "Device support folder. Quit Xcode before moving it.")
                                 }
                             default: break
                             }
@@ -174,7 +196,7 @@ public actor Scanner {
                         if cloudOnly || s.dataless { skipped += 1; return }
                         logical += s.bytes; allocated += s.allocated
                         switch kind {
-                        case .documentVersions: break
+                        case .documentVersions, .securityReview: break
                         case .applicationUsage: break
                         case .systemCaches:
                             add(s, "Shared application cache", "Readable cache entry. Review its path and owning application.", recoverable: false)
@@ -196,7 +218,10 @@ public actor Scanner {
                         case .similarImages:
                             if ["jpg", "jpeg", "png", "heic", "tiff", "webp"].contains(url.pathExtension.lowercased()), s.bytes <= 50 * 1024 * 1024 { files.append(s) }
                         case .cleanup:
-                            if Date().timeIntervalSince1970 - Double(s.modifiedSeconds) >= 7 * 86400 {
+                            guard Date().timeIntervalSince1970 - Double(s.modifiedSeconds) >= 7 * 86400 else { break }
+                            if Self.aiToolCategories.contains(category) {
+                                add(s, category, "AI tool folder. It can hold downloaded models, chats and sign-in tokens, so it is listed for review only.", recoverable: false)
+                            } else {
                                 add(s, category, "Generated file older than seven days. Quit the owning application before removal; age alone does not prove it is unused.")
                             }
                         case .largeFiles: if s.bytes >= limits.largeBytes { add(s, "Large files", "Size exceeds the review threshold. Personal file; no automatic selection.") }
@@ -233,7 +258,7 @@ public actor Scanner {
                             }
                         case .firmware:
                             if url.pathExtension.lowercased() == "ipsw" {
-                                add(s, category, "Downloaded device firmware. Review in Finder.", recoverable: false)
+                                add(s, category, "Downloaded device firmware. Select to move it to Trash or reveal it in Finder.")
                             }
                         case .xcodeArchives, .simulatorDevices, .xcodeDeviceSupport: break
                         case .startup, .sharedLaunchJobs:
@@ -254,9 +279,9 @@ public actor Scanner {
                             guard let schedule = Self.launchdScheduleDescription(plist) else { return }
                             let label = plist["Label"] as? String ?? url.deletingPathExtension().lastPathComponent
                             add(s, "Scheduled launchd job", "\(label) • \(schedule). Inventory only; launchd controls execution.", recoverable: false)
-                        case .deepCaches: add(s, category, "Cache file metadata. Review in Finder after quitting the owning app.", recoverable: false)
+                        case .deepCaches: add(s, category, "Quit the owning app before moving this cache file to Trash.")
                         case .privacy: add(s, category, "Browser data inventory. Use the browser's Clear Browsing Data controls; live databases are never edited.", recoverable: false)
-                        case .cloud: add(s, category, "Locally visible synced file. Sync completeness and remote copies are unverified. Manage in Finder.", recoverable: false)
+                        case .cloud: add(s, category, "Stored on this Mac. Remove Download checks that the cloud has it, then frees the local copy.", recoverable: false)
                         case .aiModels:
                             let format = url.pathExtension.lowercased()
                             let known = ["gguf", "safetensors", "bin", "json"].contains(format) || url.lastPathComponent.hasPrefix("sha256-")
@@ -270,21 +295,21 @@ public actor Scanner {
                             case "opus", "ogg", "m4a", "mp3", "aac", "wav", "caf": type = "Audio"
                             default: type = "Document or other"
                             }
-                            add(s, category + " • " + type, "Local attachment metadata • \(displayBytes(s.bytes)). May be the only copy. Review in Finder; no chat database or message body is read.", recoverable: false)
+                            add(s, category + " • " + type, "Local attachment metadata • \(displayBytes(s.bytes)). May be the only local copy. Quit the owning app before moving this file to Trash.")
                         case .mailAttachments:
-                            add(s, "Mail download: " + (url.pathExtension.isEmpty ? "other" : url.pathExtension.lowercased()), "Downloaded attachment • \(displayBytes(s.bytes)) • modified \(Date(timeIntervalSince1970: Double(s.modifiedSeconds)).formatted()). Review in Finder.", recoverable: false)
+                            add(s, "Mail download: " + (url.pathExtension.isEmpty ? "other" : url.pathExtension.lowercased()), "Downloaded attachment • \(displayBytes(s.bytes)) • modified \(Date(timeIntervalSince1970: Double(s.modifiedSeconds)).formatted()). Quit Mail before moving to Trash.")
                         case .systemLogs, .deletedUsers, .backups, .trash, .plugins:
                             add(s, category, "Inventory for manual review; this may be the only copy. Reveal in Finder.", recoverable: false)
                         case .downloads, .slackDownloads: add(s, "Downloads", "Personal download. Review before recovery-folder move.")
                         case .security: break
                         case .externalTrash: break
-                        case .applications, .appResources, .appLeftovers, .appIntegrity: break
+                        case .applications, .appResources, .appLeftovers, .appIntegrity, .devCaches, .projects: break
                         }
                     } catch is CancellationError { throw CancellationError() }
                     catch { skipped += 1; warn("\(url.path): \(error.localizedDescription)") }
                 }
             }
-            if partial { break }
+            if !finished { sources.append(source) }
         }
         if kind == .space {
             for (path, size) in spaceStats.sorted(by: { $0.value.logical > $1.value.logical }).prefix(limits.maxResults) {
@@ -295,40 +320,118 @@ public actor Scanner {
             if spaceStats.count > limits.maxResults { partial = true }
         }
         if kind == .duplicates {
-            let sizeGroups = Dictionary(grouping: files, by: \.bytes).values.filter { $0.count > 1 }
-            for candidates in sizeGroups {
+            let sizeGroups = Dictionary(grouping: files, by: \.bytes).values.filter { $0.count > 1 }.sorted { $0[0].bytes > $1[0].bytes }
+            var counted = Set<String>(), compared = 0
+            let toCompare = sizeGroups.reduce(0) { $0 + $1.count }
+            comparing: for candidates in sizeGroups {
                 var hashes: [String: [FileSnapshot]] = [:]
-                for s in candidates.sorted(by: { $0.path < $1.path }) {
+                for s in Self.originalsFirst(candidates) {
                     try Task.checkCancellation()
-                    if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break }
+                    ScanProgress.send("Comparing files", step: 2, of: steps, done: compared, total: toCompare); compared += 1
+                    if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break comparing }
                     do {
                         let hash = try Self.digest(s, deadline: started.addingTimeInterval(limits.maxSeconds))
                         if let original = hashes[hash]?.first, try Self.equal(original, s, deadline: started.addingTimeInterval(limits.maxSeconds)) {
-                            add(s, "Exact duplicate", "SHA-256 and byte comparison match. Keep: \(original.path)", group: hash)
+                            add(s, "Exact duplicate", "Identical content, checked byte by byte. Keeps: \(original.path)", group: hash, keptCopy: original)
+                            if let id = SharedBlocks.identifier(original.path) { counted.insert(id) }
+                            if let id = SharedBlocks.identifier(s.path), !counted.insert(id).inserted, let last = findings.popLast() {
+                                findings.append(Finding(snapshot: last.snapshot, category: last.category,
+                                                        reason: "This copy shares its disk space with another, so removing it frees almost nothing. " + last.reason,
+                                                        recoverable: last.recoverable, group: last.group, measuredBytes: 0, measuredAllocated: 0, keptCopy: last.keptCopy))
+                            }
                         } else { hashes[hash, default: []].append(s) }
                     } catch is CancellationError { throw CancellationError() }
                     catch { skipped += 1; if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true }; warn(error.localizedDescription) }
                 }
-                if partial { break }
             }
         }
         if kind == .similarImages {
             var hashes: [(FileSnapshot, UInt64)] = []
-            for s in files.prefix(1000) {
+            for (index, s) in Self.originalsFirst(files).prefix(1000).enumerated() {
                 try Task.checkCancellation()
+                ScanProgress.send("Comparing pictures", step: 2, of: steps, done: index, total: min(1000, files.count))
                 if Date().timeIntervalSince(started) >= limits.maxSeconds { partial = true; break }
                 if let hash = Self.imageHash(s) {
                     if let match = hashes.first(where: { ($0.1 ^ hash).nonzeroBitCount <= 5 }) {
-                        add(s, "Similar image", "Perceptual similarity suggestion; compare visually with \(match.0.path).", recoverable: false, group: match.0.path)
+                        add(s, "Similar image", "Perceptual similarity suggestion; compare visually with \(match.0.path).", group: match.0.path, keptCopy: match.0)
                     } else { hashes.append((s, hash)) }
                 } else { skipped += 1 }
             }
             if files.count > 1000 { partial = true; warn("Similar-image analysis is limited to 1,000 images per scan.") }
         }
+        if measuresFolders {
+            let deadline = started.addingTimeInterval(limits.maxSeconds)
+            for index in findings.indices where findings[index].snapshot.directory {
+                ScanProgress.send("Measuring sizes", step: 2, of: steps, done: index, total: findings.count)
+                findings[index] = try Self.measured(findings[index], deadline: deadline)
+            }
+            if findings.contains(where: { $0.snapshot.directory && $0.measuredBytes == nil }) { warn("Some folders could not be fully read, so their size is not shown.") }
+        }
+        let matches = findings.count
+        if matches > limits.maxResults {
+            findings = Self.largest(findings, limit: limits.maxResults); partial = true
+            warnings.insert("Showing the largest \(findings.count) of \(matches) results, with room kept for every category. Scan again after cleaning to see the rest.", at: 0)
+        }
         if kind == .security { warn("No malware engine is configured. No security verdict is available. Use macOS security controls or install an independently licensed engine.") }
         if partial { warn("A time, file, image or result budget was reached. Results are partial; choose a narrower folder.") }
         if skipped > 0 { warn("Some entries were excluded or unreadable. Excluded packages, cloud placeholders and symlinks are not evidence of empty storage.") }
         return ScanReport(kind: kind, root: root.path, findings: findings.sorted { $0.bytes > $1.bytes }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: logical, totalAllocatedBytes: allocated)
+    }
+
+    /// The first of several matching files is the one that stays, so names like "file (1)", "file copy" and "file 2" go last.
+    static func originalsFirst(_ files: [FileSnapshot]) -> [FileSnapshot] {
+        func parts(_ file: FileSnapshot) -> (stem: String, ext: String) {
+            let url = URL(fileURLWithPath: file.path.lowercased())
+            return (url.deletingPathExtension().lastPathComponent, url.pathExtension)
+        }
+        let names = Set(files.map { let part = parts($0); return part.stem + "." + part.ext })
+        let ranked = files.map { file -> (file: FileSnapshot, copy: Bool) in
+            let (stem, ext) = parts(file)
+            if stem.range(of: #"( ?\(\d+\)| copy( \d+)?)$"#, options: .regularExpression) != nil { return (file, true) }
+            // A plain number is only a copy mark when the unnumbered file is here too.
+            guard let number = stem.range(of: #" \d+$"#, options: .regularExpression) else { return (file, false) }
+            return (file, names.contains(stem[..<number.lowerBound] + "." + ext))
+        }
+        return ranked.sorted { $0.copy == $1.copy ? $0.file.path < $1.file.path : !$0.copy }.map(\.file)
+    }
+
+    /// Keeps an equal share of the largest results in each category, then fills what is left with the largest overall.
+    static func largest(_ findings: [Finding], limit: Int) -> [Finding] {
+        let groups = Dictionary(grouping: findings.sorted { $0.bytes > $1.bytes }, by: \.category).values
+        let share = limit / max(1, groups.count)
+        let rest = groups.flatMap { $0.dropFirst(share) }.sorted { $0.bytes > $1.bytes }
+        let kept = groups.flatMap { $0.prefix(share) }
+        return kept + rest.prefix(limit - kept.count)
+    }
+
+    /// Adds the size of a folder's contents. Leaves it unknown if the folder cannot be read completely in time.
+    static func measured(_ finding: Finding, deadline: Date) throws -> Finding {
+        guard let size = try folderSize(finding.path, deadline: deadline) else { return finding }
+        return Finding(snapshot: finding.snapshot, category: finding.category, reason: finding.reason, recoverable: finding.recoverable,
+                       group: finding.group, measuredBytes: size.logical, measuredAllocated: size.allocated, keptCopy: finding.keptCopy)
+    }
+    private static func folderSize(_ path: String, deadline: Date) throws -> (logical: Int64, allocated: Int64)? {
+        guard let name = strdup(path) else { return nil }
+        defer { free(name) }
+        var paths: [UnsafeMutablePointer<CChar>?] = [name, nil]
+        // Physical walk: links are never followed and other volumes are not entered.
+        guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else { return nil }
+        defer { fts_close(tree) }
+        var logical: Int64 = 0, allocated: Int64 = 0, entries = 0, hardLinks = Set<UInt64>(), shared = Set<String>()
+        while let entry = fts_read(tree) {
+            entries += 1
+            if entries % 512 == 0 { try Task.checkCancellation(); guard Date() < deadline else { return nil } }
+            switch Int32(entry.pointee.fts_info) {
+            case FTS_F:
+                let info = entry.pointee.fts_statp.pointee
+                if info.st_nlink > 1, !hardLinks.insert(info.st_ino).inserted { continue }
+                if info.st_size > 0, let id = SharedBlocks.identifier(String(cString: entry.pointee.fts_path)), !shared.insert(id).inserted { continue }
+                logical += Int64(info.st_size); allocated += Int64(info.st_blocks) * 512
+            case FTS_DNR, FTS_ERR, FTS_NS: return nil
+            default: continue
+            }
+        }
+        return (logical, allocated)
     }
 
     public func applicationResources(app: URL, home: URL, limits: ScanLimits = ScanLimits(), includeBundle: Bool = false) async throws -> ScanReport {
@@ -342,9 +445,10 @@ public actor Scanner {
         guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let id = plist["CFBundleIdentifier"] as? String, id.count <= 255,
               id.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$"#, options: .regularExpression) != nil else { throw CareError.unsafePath }
-        let candidates = ["Library/Preferences/\(id).plist", "Library/Caches/\(id)", "Library/Logs/\(id)", "Library/Application Support/\(id)", "Library/Containers/\(id)", "Library/Saved Application State/\(id).savedState"]
+        let candidates = ["Library/Preferences/\(id).plist", "Library/Caches/\(id)", "Library/Logs/\(id)", "Library/Application Support/\(id)", "Library/Containers/\(id)", "Library/Saved Application State/\(id).savedState", "Library/HTTPStorages/\(id)", "Library/WebKit/\(id)", "Library/Application Scripts/\(id)", "Library/Cookies/\(id).binarycookies"]
         var findings: [Finding] = [], examined = 0, skipped = 0, partial = false, warnings: [String] = []
         var logical: Int64 = 0, allocated: Int64 = 0
+        let twin = Self.otherCopy(of: id, besides: app, in: [app.deletingLastPathComponent(), home.appendingPathComponent("Applications"), URL(fileURLWithPath: "/Applications")])
         for candidate in candidates {
             try Task.checkCancellation()
             guard examined < limits.maxFiles, findings.count < limits.maxResults, Date().timeIntervalSince(started) < limits.maxSeconds else { partial = true; break }
@@ -366,14 +470,29 @@ public actor Scanner {
             } catch is CancellationError { throw CancellationError() }
             catch { skipped += 1; if warnings.count < 20 { warnings.append(error.localizedDescription) } }
         }
+        if let twin {
+            findings = findings.map { Finding(snapshot: $0.snapshot, category: $0.category, reason: "Also used by \(twin), another installed copy of this app.", recoverable: false) }
+        }
         if includeBundle {
             let bundle = try FileSnapshot.capture(app)
             guard bundle.directory, !bundle.dataless else { throw CareError.unsafePath }
-            findings.append(Finding(snapshot: bundle, category: "Application bundle",
-                                    reason: id, recoverable: !id.hasPrefix("com.apple.")))
+            findings.append(try Self.measured(Finding(snapshot: bundle, category: "Application bundle",
+                                                      reason: id, recoverable: !id.hasPrefix("com.apple.")), deadline: started.addingTimeInterval(limits.maxSeconds)))
         }
         warnings.append("Only exact bundle-ID paths are associated. Shared containers, vendor-named folders, external data and system-wide resources are not included.")
         return ScanReport(kind: .appResources, root: home.path, findings: findings.sorted { $0.bytes > $1.bytes }, examined: examined, skipped: skipped, elapsed: Date().timeIntervalSince(started), partial: partial, warnings: warnings, totalLogicalBytes: logical, totalAllocatedBytes: allocated)
+    }
+
+    private static func otherCopy(of id: String, besides app: URL, in folders: [URL]) -> String? {
+        let chosen = try? canonicalPath(app.path)
+        for folder in folders {
+            for other in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where other.pathExtension == "app" {
+                guard (try? canonicalPath(other.path)) != chosen,
+                      (try? readPlist(other.appendingPathComponent("Contents/Info.plist")))?["CFBundleIdentifier"] as? String == id else { continue }
+                return other.path
+            }
+        }
+        return nil
     }
 
     public func applicationLeftovers(applications: URL, home: URL, limits: ScanLimits = ScanLimits()) async throws -> ScanReport {
@@ -523,6 +642,8 @@ public actor Scanner {
         }
         return nil
     }
+
+    static let aiToolCategories: Set<String> = ["AI download cache", "AI cache"]
 
     static func targets(_ kind: ScanKind, root: URL) -> [(URL, String)] {
         func dirs(_ values: [(String, String)]) -> [(URL, String)] { values.map { (root.appendingPathComponent($0.0), $0.1) } }

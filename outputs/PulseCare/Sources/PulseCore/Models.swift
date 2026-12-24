@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public enum ScanKind: String, CaseIterable, Codable, Sendable, Identifiable {
-    case firmware, xcodeArchives, simulatorDevices, xcodeDeviceSupport, sharedLaunchJobs
+    case securityReview, devCaches, projects, firmware, xcodeArchives, simulatorDevices, xcodeDeviceSupport, sharedLaunchJobs
     case deepCaches, chatAttachments, systemCaches, applicationUsage, documentVersions, languages, universalBinaries, legacyBinaries, systemLogs, deletedUsers, slackDownloads, preferences, cleanup, largeFiles, oldFiles, duplicates, similarImages, space, applications, appResources, appLeftovers, appIntegrity, externalTrash, privacy, startup, periodicJobs, cloud, aiModels, mailAttachments, installers, downloads, backups, trash, plugins, security
     public var id: String { rawValue }
 }
@@ -15,6 +15,8 @@ public struct ScanLimits: Sendable {
         self.maxFiles = max(1, maxFiles); self.maxResults = max(1, maxResults)
         self.largeBytes = max(0, largeBytes); self.maxSeconds = max(0.01, maxSeconds)
     }
+    /// For cleanup results, which are shown grouped: every match counts.
+    public static let complete = ScanLimits(maxFiles: 2_000_000, maxResults: 2_000_000, maxSeconds: 300)
 }
 public struct FileSnapshot: Codable, Sendable, Equatable {
     public let path: String
@@ -51,12 +53,30 @@ public struct Finding: Identifiable, Codable, Sendable {
     public let group: String?
     public let measuredBytes: Int64?
     public let measuredAllocated: Int64?
+    /// The file this one matches, which must survive for this one to be safe to remove.
+    public let keptCopy: FileSnapshot?
     public var path: String { snapshot.path }
-    public var bytes: Int64 { measuredBytes ?? snapshot.bytes }
-    public init(snapshot: FileSnapshot, category: String, reason: String, recoverable: Bool = true, group: String? = nil, measuredBytes: Int64? = nil, measuredAllocated: Int64? = nil) {
+    /// An unmeasured folder counts as zero: its own directory entry says nothing about its contents.
+    public var bytes: Int64 { measuredBytes ?? (snapshot.directory ? 0 : snapshot.bytes) }
+    public init(snapshot: FileSnapshot, category: String, reason: String, recoverable: Bool = true, group: String? = nil, measuredBytes: Int64? = nil, measuredAllocated: Int64? = nil, keptCopy: FileSnapshot? = nil) {
         self.snapshot = snapshot; self.category = category; self.reason = reason
         self.recoverable = recoverable; self.group = group
         self.measuredBytes = measuredBytes; self.measuredAllocated = measuredAllocated
+        self.keptCopy = keptCopy
+    }
+    /// Names a row by what it is when its own folder name says little, such as "mod" or a device's ID.
+    public func title(in kind: ScanKind) -> String {
+        let url = URL(fileURLWithPath: path), name = url.lastPathComponent
+        switch kind {
+        case .devCaches: return category
+        case .projects: return category == "Git worktree" ? name : "\(url.deletingLastPathComponent().lastPathComponent) • \(name)"
+        case .simulatorDevices, .backups: return reason.components(separatedBy: " • ").count > 1 ? reason.components(separatedBy: " • ")[0] : name
+        default: return name
+        }
+    }
+    public func verifyKeptCopy() throws {
+        guard let keptCopy else { return }
+        guard (try? FileSnapshot.capture(URL(fileURLWithPath: keptCopy.path))) == keptCopy else { throw CareError.keptCopyChanged }
     }
 }
 public struct ScanReport: Codable, Sendable {
@@ -78,7 +98,7 @@ public struct ScanReport: Codable, Sendable {
     public var candidateBytes: Int64 { findings.reduce(0) { $0 + $1.bytes } }
 }
 public enum CareError: LocalizedError {
-    case unsafePath, changed, outOfScope, destinationExists, journalFailure, crossVolume
+    case unsafePath, changed, outOfScope, destinationExists, journalFailure, crossVolume, keptCopyChanged, inUse(String)
     public var errorDescription: String? { switch self {
     case .unsafePath: return "Refused a symlink, special file, protected path, or unsafe folder."
     case .changed: return "The file changed since the scan. Scan again."
@@ -86,8 +106,22 @@ public enum CareError: LocalizedError {
     case .destinationExists: return "The destination exists. No file was overwritten."
     case .journalFailure: return "Recovery journal could not be saved. No move was attempted."
     case .crossVolume: return "Recovery requires the source and recovery folder on the same volume."
+    case .inUse(let name): return "\(name) is using this folder. Quit it, then try again."
+    case .keptCopyChanged: return "The copy to keep is missing or has changed, so this file was left in place. Scan again."
     } }
 }
+/// Paths you told PulseCare never to touch.
+public enum Exclusions {
+    /// A folder around an excluded path is blocked too, because moving it would take the path with it.
+    public static func hides(_ path: String, recoverable: Bool, kind: ScanKind, by excluded: [String]) -> Bool {
+        // Space Map folders cannot be moved, so only the excluded path itself and its contents leave the map.
+        kind == .space && !recoverable ? excluded.contains { path == $0 || path.hasPrefix($0 + "/") } : blocks(path, by: excluded)
+    }
+    public static func blocks(_ path: String, by excluded: [String]) -> Bool {
+        excluded.contains { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }
+    }
+}
+public func counted(_ count: Int, _ noun: String) -> String { "\(count.formatted()) \(noun)\(count == 1 ? "" : "s")" }
 public func displayBytes(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
 
 func canonicalPath(_ path: String) throws -> String {

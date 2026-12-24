@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import IOKit
 import IOKit.ps
 
 public struct HealthSnapshot: Codable, Sendable {
@@ -13,6 +14,10 @@ public struct HealthSnapshot: Codable, Sendable {
     public let battery: String
     public let processes: String
     public let notes: [String]
+    public let network: NetworkCounters
+    public let topProcesses: [ProcessUsage]
+    public let batteryState: BatteryState?
+    public var memoryFraction: Double { physicalMemory > 0 ? Double(usedMemory) / Double(physicalMemory) : 0 }
     public static func capture() async -> HealthSnapshot {
         let first = cpuTicks()
         try? await Task.sleep(nanoseconds: 150_000_000)
@@ -28,13 +33,18 @@ public struct HealthSnapshot: Codable, Sendable {
         var notes = ["Memory use is an estimate (active + wired + compressor), not Activity Monitor's exact accounting."]
         if result != KERN_SUCCESS { notes.append("VM statistics are unavailable.") }
         let processes: String
-        do { processes = try await Task.detached(priority: .utility) { try SystemCommand.output("/bin/ps", ["-axo", "pid=,pcpu=,rss=,comm=", "-r"], timeout: 5).split(separator: "\n").prefix(12).joined(separator: "\n") }.value }
-        catch { processes = "Process inventory unavailable: \(error.localizedDescription)" }
+        var top: [ProcessUsage] = []
+        do {
+            let text = try await Task.detached(priority: .utility) { try SystemCommand.output("/bin/ps", ["-axo", "pid=,uid=,pcpu=,rss=,comm=", "-r"], timeout: 5) }.value
+            top = Array(ProcessUsage.parse(text, user: getuid(), current: getpid()).prefix(12))
+            processes = top.map { "\($0.pid) \($0.cpu) \($0.memoryBytes / 1024) \($0.path)" }.joined(separator: "\n")
+        } catch { processes = "Process inventory unavailable: \(error.localizedDescription)" }
         return HealthSnapshot(captured: Date(), physicalMemory: physical, usedMemory: result == KERN_SUCCESS ? used : 0,
                               compressedMemory: Int64(vm.compressor_page_count) * page,
                               cpuPercent: total > 0 ? max(0, min(100, (total - idle) / total * 100)) : 0,
                               diskTotal: Int64(volume?.volumeTotalCapacity ?? 0), diskAvailable: volume?.volumeAvailableCapacityForImportantUsage ?? 0,
-                              battery: batteryInfo(), processes: processes, notes: notes)
+                              battery: batteryInfo(), processes: processes, notes: notes,
+                              network: .read(), topProcesses: top, batteryState: .read())
     }
     private static func cpuTicks() -> [UInt32] {
         var cpu = host_cpu_load_info_data_t(), count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -48,16 +58,38 @@ public struct HealthSnapshot: Codable, Sendable {
         return sources.compactMap { source -> String? in
             guard let d = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { return nil }
             let current = d[kIOPSCurrentCapacityKey] as? Int ?? 0, maxCapacity = d[kIOPSMaxCapacityKey] as? Int ?? 0
-            return "\(maxCapacity > 0 ? current * 100 / maxCapacity : 0)% • \(d[kIOPSPowerSourceStateKey] as? String ?? "Unknown") • \(d[kIOPSBatteryHealthKey] as? String ?? "Health unavailable")"
+            return (["\(maxCapacity > 0 ? current * 100 / maxCapacity : 0)%", d[kIOPSPowerSourceStateKey] as? String,
+                     d[kIOPSTypeKey] as? String == kIOPSInternalBatteryType ? batteryWear() : nil] as [String?]).compactMap { $0 }.joined(separator: " • ")
         }.joined(separator: "\n")
+    }
+    /// macOS no longer fills in the power source's own health value, so this reads what the battery reports.
+    private static func batteryWear() -> String? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        func value(_ key: String) -> Any? { IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() }
+        // Where the capacities are kept differs between Macs.
+        let details = value("BatteryData") as? [String: Any]
+        return batteryWear(full: value("NominalChargeCapacity") ?? details?["NominalChargeCapacity"],
+                           design: value("DesignCapacity") ?? details?["DesignCapacity"], cycles: value("CycleCount"))
+    }
+    static func batteryWear(full: Any?, design: Any?, cycles: Any?) -> String? {
+        var parts: [String] = []
+        if let full = full as? Int, let design = design as? Int, full > 0, design > 0 { parts.append("Maximum capacity \(min(100, full * 100 / design))%") }
+        if let cycles = cycles as? Int, cycles >= 0 { parts.append(counted(cycles, "charge cycle")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
 }
 
-enum SystemCommand {
-    static func output(_ executable: String, _ arguments: [String], timeout: Double) throws -> String {
+public enum SystemCommand {
+    /// For short commands that only read a status or act on one item.
+    public static func run(_ tool: String, _ arguments: [String]) throws -> String { try output(tool, arguments, timeout: 60) }
+    static func output(_ executable: String, _ arguments: [String], timeout: Double, environment: [String: String]? = nil, mergeErrors: Bool = true, limit: Int = 1_048_576) throws -> String {
         let p = Process(), pipe = Pipe()
         p.executableURL = URL(fileURLWithPath: executable); p.arguments = arguments
-        p.standardOutput = pipe; p.standardError = pipe
+        p.standardOutput = pipe; p.standardError = mergeErrors ? pipe : FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        if let environment { p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
         try p.run()
         let expired = DispatchSemaphore(value:0)
         let expiration = DispatchWorkItem {
@@ -73,8 +105,8 @@ enum SystemCommand {
         var data = Data()
         var truncated = false
         while let chunk = try pipe.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-            if data.count + chunk.count > 1_048_576 { truncated = true }
-            if data.count < 1_048_576 { data.append(chunk.prefix(1_048_576 - data.count)) }
+            if data.count + chunk.count > limit { truncated = true }
+            if data.count < limit { data.append(chunk.prefix(limit - data.count)) }
         }
         p.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self) + (truncated ? "\nOutput truncated at 1 MiB." : "")
@@ -83,26 +115,5 @@ enum SystemCommand {
         }
         guard p.terminationStatus == 0 else { throw NSError(domain: "PulseCare.Command", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text.isEmpty ? "Command failed or timed out." : text]) }
         return text
-    }
-}
-
-public enum MaintenanceAction: String, CaseIterable, Identifiable {
-    case verifyDisk, flushDNS, reindexSpotlight
-    public var id: String { rawValue }
-    public var title: String { switch self { case .verifyDisk: return "Verify startup disk"; case .flushDNS: return "Flush DNS cache"; case .reindexSpotlight: return "Rebuild Spotlight index" } }
-    public var explanation: String { switch self {
-    case .verifyDisk: return "Runs read-only disk verification. No repair or removal is performed."
-    case .flushDNS: return "Clears resolver caches. macOS will ask for administrator authorization."
-    case .reindexSpotlight: return "Rebuilds the startup volume's Spotlight index. Indexing can use substantial CPU for hours. macOS will ask for administrator authorization."
-    } }
-    public func run() async throws -> String {
-        switch self {
-        case .verifyDisk: return try await Task.detached(priority: .utility) { try SystemCommand.output("/usr/sbin/diskutil", ["verifyVolume", "/"], timeout: 120) }.value
-        case .flushDNS, .reindexSpotlight:
-            // Only fixed, audited strings reach the system authorization prompt.
-            let command = self == .flushDNS ? "/usr/bin/dscacheutil -flushcache && /usr/bin/killall -HUP mDNSResponder" : "/usr/bin/mdutil -E /"
-            let script = "do shell script \"\(command)\" with administrator privileges"
-            return try await Task.detached(priority: .utility) { try SystemCommand.output("/usr/bin/osascript", ["-e", script], timeout: 180) }.value
-        }
     }
 }

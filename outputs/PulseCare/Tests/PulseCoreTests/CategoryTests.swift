@@ -38,7 +38,7 @@ final class CategoryTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try bytes.write(to: url); return url
     }
-    func testAllInventoryCategoriesStayReadOnly() async throws {
+    func testInventoryScansPreserveFilesAndExposeOnlyEligibleActions() async throws {
         let home = try fixture()
         let fixtures: [(ScanKind, String)] = [
             (.privacy,"Library/Application Support/Google/Chrome/Default/History"),
@@ -52,9 +52,76 @@ final class CategoryTests: XCTestCase {
             let url = try file(home, path)
             let report = try await Scanner().scan(kind, root: home)
             XCTAssertEqual(report.findings.count, 1, kind.rawValue)
-            XCTAssertFalse(report.findings[0].recoverable, kind.rawValue)
+            XCTAssertEqual(report.findings[0].recoverable, kind == .mailAttachments, kind.rawValue)
             XCTAssertEqual(try Data(contentsOf: url), Data("data".utf8))
         }
+    }
+    func testCleanupListsAIToolFoldersWithoutOfferingThemForRemoval() async throws {
+        let home = try fixture()
+        let personal = [".cache/huggingface/token", ".cache/huggingface/hub/models--org--model/blobs/abc", ".cache/lm-studio/conversations/chat.json"]
+        let disposable = "Library/Caches/org.example/blob"
+        for path in personal + [disposable] {
+            let url = try file(home, path)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -30 * 86400)], ofItemAtPath: url.path)
+        }
+        let report = try await Scanner().smartReview(root: home)
+        XCTAssertEqual(report.findings.count, 4)
+        XCTAssertEqual(report.findings.filter(\.recoverable).map { URL(fileURLWithPath: $0.path).lastPathComponent }, ["blob"])
+    }
+    private func aged(_ home: URL, _ path: String, _ count: Int) throws {
+        let url = try file(home, path, bytes: Data(repeating: 1, count: count))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -30 * 86400)], ofItemAtPath: url.path)
+    }
+    func testResultLimitKeepsTheLargestFilesFromEveryCategory() async throws {
+        let home = try fixture()
+        for n in 0..<30 { try aged(home, "Library/Caches/app/\(n)", 100 + n) }
+        try aged(home, "Library/Logs/small.log", 5)
+        try aged(home, "Library/Developer/Xcode/DerivedData/Project/large.o", 9000)
+        let report = try await Scanner().scan(.cleanup, root: home, limits: ScanLimits(maxResults: 10))
+        XCTAssertEqual(report.findings.count, 10)
+        XCTAssertTrue(report.partial)
+        XCTAssertEqual(report.findings.first?.bytes, 9000)
+        XCTAssertEqual(Set(report.findings.map(\.category)), ["User caches", "User logs", "Xcode derived data"])
+        XCTAssertEqual(report.findings.filter { $0.category == "User caches" }.map(\.bytes), Array((122...129).reversed()))
+        XCTAssertTrue(report.warnings.contains { $0.contains("10 of 32") }, "\(report.warnings)")
+    }
+    func testFileLimitIsSharedSoALargeFolderCannotHideTheOthers() async throws {
+        let home = try fixture()
+        for n in 0..<3000 { try aged(home, "Library/Caches/app/\(n)", 1) }
+        try aged(home, "Library/Logs/system.log", 50)
+        let report = try await Scanner().scan(.cleanup, root: home, limits: ScanLimits(maxFiles: 2000))
+        XCTAssertTrue(report.partial)
+        XCTAssertEqual(report.examined, 2000)
+        XCTAssertTrue(report.findings.contains { $0.category == "User logs" })
+    }
+    func testDuplicatesAreStillComparedAfterTheFileLimitIsReached() async throws {
+        let root = try fixture()
+        for n in 1...20 { for copy in ["a", "b"] { _ = try file(root, "\(n)\(copy)", bytes: Data(repeating: 7, count: n)) } }
+        let report = try await Scanner().scan(.duplicates, root: root, limits: ScanLimits(maxFiles: 39))
+        XCTAssertTrue(report.partial)
+        XCTAssertEqual(report.findings.count, 19)
+    }
+    func testFolderResultsReportTheSizeOfTheirContents() async throws {
+        let home = try fixture()
+        func plist(_ values: [String: Any]) throws -> Data { try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0) }
+        let payload = Data(repeating: 1, count: 300_000)
+        let folders: [(ScanKind, String, Data)] = [
+            (.backups, "Library/Application Support/MobileSync/Backup/device", try plist(["Device Name": "Phone"])),
+            (.xcodeArchives, "Library/Developer/Xcode/Archives/2026/App.xcarchive", try plist([:])),
+            (.xcodeDeviceSupport, "Library/Developer/Xcode/iOS DeviceSupport/18.0", try plist([:])),
+            (.applications, "Apps/Example.app/Contents", try plist(["CFBundleIdentifier": "org.example.app"]))
+        ]
+        for (kind, path, info) in folders {
+            _ = try file(home, path + "/Info.plist", bytes: info)
+            let blob = try file(home, path + "/nested/blob", bytes: payload)
+            // A second name for the same file, and a link, take no extra space.
+            try FileManager.default.linkItem(at: blob, to: home.appendingPathComponent(path + "/hardlink"))
+            try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(path + "/link"), withDestinationURL: blob)
+            let report = try await Scanner().scan(kind, root: kind == .applications ? home.appendingPathComponent("Apps") : home)
+            XCTAssertEqual(report.findings.map(\.bytes), [Int64(payload.count + info.count)], kind.rawValue)
+        }
+        let uninstall = try await Scanner().applicationResources(app: home.appendingPathComponent("Apps/Example.app"), home: home, includeBundle: true)
+        XCTAssertEqual(uninstall.findings.map(\.bytes), [Int64(payload.count + folders[3].2.count)])
     }
     func testAudioPluginPackagesAppearInReadOnlyInventory() async throws {
         let home = try fixture()
@@ -187,7 +254,8 @@ final class CategoryTests: XCTestCase {
         _ = try file(root,"invalid.png",bytes:Data("invalid".utf8))
         let report = try await Scanner().scan(.similarImages,root:root)
         XCTAssertEqual(report.findings.count,1)
-        XCTAssertFalse(report.findings[0].recoverable)
+        XCTAssertTrue(report.findings[0].recoverable)
+        XCTAssertNotNil(report.findings[0].group)
         XCTAssertGreaterThan(report.skipped,0)
     }
     func testNestedResourcesCannotEscapeThroughSymlink() async throws {

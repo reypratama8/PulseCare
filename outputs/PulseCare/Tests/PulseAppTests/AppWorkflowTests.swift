@@ -287,6 +287,58 @@ import PulseCore
         }
     }
 
+    func testSelectAllFollowsTheReviewedCategoryAndSkipsReviewOnlyItems() async throws {
+        let (home, vault, preferences) = try fixture()
+        for path in ["Library/Caches/a", "Library/Caches/b", "Library/Logs/c", ".cache/huggingface/token"] {
+            let url = home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("data".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -10 * 86400)], ofItemAtPath: url.path)
+        }
+        func names() -> Set<String> { Set(model.selection.map { URL(fileURLWithPath: $0).lastPathComponent }) }
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.smart); model.scan(); try await waitForWork(model)
+        XCTAssertTrue(model.selection.isEmpty)
+        model.selectAll(in: "User caches")
+        XCTAssertEqual(names(), ["a", "b"])
+        model.selectAll()
+        XCTAssertEqual(names(), ["a", "b", "c"])
+    }
+    func testSelectAllIsNotOfferedForAppsOrDeviceBackups() async throws {
+        let (home, vault, preferences) = try fixture()
+        let info = home.appendingPathComponent("Library/Application Support/MobileSync/Backup/device/Info.plist")
+        try FileManager.default.createDirectory(at: info.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["Device Name": "Phone"], format: .xml, options: 0).write(to: info)
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.cleanup)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.backups" }))
+        model.scan(); try await waitForWork(model)
+        XCTAssertEqual(model.report?.findings.filter(\.recoverable).count, 1)
+        XCTAssertFalse(model.canSelectAll)
+        model.selectAll()
+        XCTAssertTrue(model.selection.isEmpty)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "cleanup.cache" }))
+        XCTAssertTrue(model.canSelectAll)
+        model.navigate(.applications)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "applications.inventory" }))
+        XCTAssertFalse(model.canSelectAll)
+    }
+    func testLastUseReviewReportsLastUse() async throws {
+        let (home, vault, preferences) = try fixture()
+        let info = home.appendingPathComponent("Example.app/Contents/Info.plist")
+        try FileManager.default.createDirectory(at: info.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.example.app"], format: .xml, options: 0).write(to: info)
+        let model = CareModel(home: home, recoveryDirectory: vault, preferences: preferences)
+        model.navigate(.applications)
+        model.choose(try XCTUnwrap(FeatureCatalog.all.first { $0.id == "applications.unused" }))
+        XCTAssertEqual(model.root.path, "/Applications")
+        model.root = home
+        model.scan(); try await waitForWork(model)
+        let finding = try XCTUnwrap(model.report?.findings.first)
+        XCTAssertTrue(finding.reason.contains("Last observed use:"), finding.reason)
+        XCTAssertFalse(finding.recoverable)
+    }
+
     func testCancellationAndNavigationDiscardOldResults() async throws {
         let (root,vault,preferences) = try fixture()
         let model = CareModel(home:root,recoveryDirectory:vault,preferences:preferences)
