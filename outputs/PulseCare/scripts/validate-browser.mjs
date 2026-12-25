@@ -67,7 +67,7 @@ try {
  assert.equal(await evaluate('document.querySelectorAll("#tabs li").length'),0,'Failed query must not leave stale actionable tabs');checks.push('Query failures clear stale rows and expose an error');assert.equal(await evaluate('document.getElementById("discard").disabled && document.getElementById("close").disabled'),true);checks.push('Failed tab queries disable destructive actions');
  await evaluate('chrome.tabs.query=window.realQuery');await click('document.getElementById("refresh")');await until('document.querySelectorAll("#tabs li").length>0');checks.push('Refresh recovers after an API failure');
  assert.deepEqual(errors,[]);checks.push('No uncaught popup exceptions');
- const screenshot=await cdp('Page.captureScreenshot',{format:'png'},session);await fs.writeFile(path.join(project,'docs/browser-validation.png'),Buffer.from(screenshot.data,'base64'));
+ const screenshot=await cdp('Page.captureScreenshot',{format:'png'},session);await fs.writeFile(path.join(project,'dist/browser-validation.png'),Buffer.from(screenshot.data,'base64'));
 } catch(e){errors.push(e.message);if(session){try{errors.push('Popup state: '+JSON.stringify(await evaluate('({search:document.getElementById("search")?.value,status:document.getElementById("status")?.textContent,rows:document.querySelectorAll("#tabs li").length})')))}catch{}}process.exitCode=1;}
 finally {
  const report={browser:version?.product,isolatedProfile:true,fixtureOrigin:base,checks,errors,externalPopupRequests:network.filter(url=>!url.startsWith(base)&&!url.startsWith('chrome-extension://')&&!url.startsWith('data:')),diagnostics:errors.length?diagnostics:undefined};

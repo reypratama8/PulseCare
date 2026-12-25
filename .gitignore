@@ -8,3 +8,5 @@ outputs/PulseCare/dist/
 **/.swiftpm/
 
 backups/
+outputs/PulseCare/docs/
+outputs/PulseCare/README.md
